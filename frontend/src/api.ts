@@ -28,7 +28,11 @@ export async function controlStream(req: StreamControlRequest): Promise<any> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
-  if (!res.ok) throw new Error(`Stream control action failed: ${res.statusText}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const msg = typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail || res.statusText);
+    throw new Error(msg || `Stream control action failed (${res.status})`);
+  }
   return res.json();
 }
 

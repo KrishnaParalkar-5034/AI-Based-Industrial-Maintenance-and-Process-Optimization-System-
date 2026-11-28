@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertCircle, CheckCircle, ExternalLink, Sliders, X, Zap } from 'lucide-react';
-import { PID_UNITS } from '../constants';
+import { PID_UNITS, SENSOR_DETAILS } from '../constants';
 import { TelemetryFrame } from '../types';
 
 interface UnitInspectorDrawerProps {
@@ -28,7 +28,7 @@ export const UnitInspectorDrawer: React.FC<UnitInspectorDrawerProps> = React.mem
   const shapPct = shapAttributions[unitName] ?? 0;
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col bg-[#0b1324] text-slate-100 shadow-2xl border-l border-slate-800 animate-in slide-in-from-right duration-200">
+    <div className="fixed top-14 bottom-0 right-0 z-40 flex w-full max-w-md flex-col bg-[#0b1324] text-slate-100 shadow-2xl border-l border-slate-800 animate-in slide-in-from-right duration-200">
       {/* Drawer Header */}
       <div className="flex items-start justify-between border-b border-slate-800 p-4">
         <div>
@@ -50,6 +50,7 @@ export const UnitInspectorDrawer: React.FC<UnitInspectorDrawerProps> = React.mem
         </div>
         <button
           onClick={onClose}
+          aria-label="Close unit inspector"
           className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
         >
           <X className="h-5 w-5" />
@@ -85,7 +86,16 @@ export const UnitInspectorDrawer: React.FC<UnitInspectorDrawerProps> = React.mem
                   </div>
                   <div className="text-right">
                     <div className="font-mono text-sm font-semibold text-white">
-                      {val !== undefined ? val.toFixed(2) : '—'}
+                      {val !== undefined ? (
+                        <>
+                          {val.toFixed(Math.abs(val) < 1 ? 3 : 2)}
+                          {SENSOR_DETAILS[sensor]?.unit ? (
+                            <span className="ml-1 text-[10px] font-normal text-slate-400">
+                              {SENSOR_DETAILS[sensor].unit}
+                            </span>
+                          ) : null}
+                        </>
+                      ) : '—'}
                     </div>
                     {dev !== undefined && (
                       <span

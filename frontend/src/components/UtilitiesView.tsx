@@ -38,9 +38,14 @@ import {
   switchAdapter,
   controlStream,
 } from '../api';
-import { AuditLogItem, CSVAnalysisResult, SystemInfo } from '../types';
+import { AuditLogItem, CSVAnalysisResult, StreamStatusResponse, SystemInfo } from '../types';
 
-export const UtilitiesView: React.FC = React.memo(() => {
+interface UtilitiesViewProps {
+  status?: StreamStatusResponse | null;
+  onRefreshStatus?: () => void;
+}
+
+export const UtilitiesView: React.FC<UtilitiesViewProps> = React.memo(({ status, onRefreshStatus }) => {
   // Sub-tab navigation
   const [subTab, setSubTab] = useState<'csv' | 'audit' | 'system'>('csv');
 
@@ -73,6 +78,7 @@ export const UtilitiesView: React.FC = React.memo(() => {
       setShowResetConfirm(false);
       fetchSystemInfo();
       fetchLogs();
+      onRefreshStatus?.();
     } catch (e: any) {
       alert(`Database reset failed: ${e.message}`);
     } finally {
@@ -150,6 +156,7 @@ export const UtilitiesView: React.FC = React.memo(() => {
           : 'Model reload failed.'
       );
       fetchSystemInfo();
+      onRefreshStatus?.();
     } catch (e: any) {
       setReloadMsg(`Error reloading models: ${e.message}`);
     } finally {
@@ -161,9 +168,23 @@ export const UtilitiesView: React.FC = React.memo(() => {
   const handleSwitchFeed = async (type: 'replay' | 'simulator') => {
     try {
       await switchAdapter(type);
-      fetchSystemInfo();
+      await fetchSystemInfo();
+      onRefreshStatus?.();
     } catch (e: any) {
       alert(`Adapter switch failed: ${e.message}`);
+    }
+  };
+
+  const isSimulatorActive =
+    systemInfo?.runtime?.active_adapter === 'LiveSimulatorAdapter' ||
+    status?.adapter_type === 'simulator';
+
+  const fmtArtifactDate = (iso: string | null | undefined) => {
+    if (!iso) return 'N/A';
+    try {
+      return new Date(iso).toLocaleString();
+    } catch {
+      return iso;
     }
   };
 
@@ -171,38 +192,38 @@ export const UtilitiesView: React.FC = React.memo(() => {
     <div className="space-y-6">
       {/* Sub-tab Navigation Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-[#0e172a] p-3 rounded-xl shadow-md">
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={() => setSubTab('csv')}
-            className={`flex items-center space-x-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+            className={`flex items-center space-x-2 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold transition ${
               subTab === 'csv'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-400 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <FileSpreadsheet className="h-4 w-4" />
+            <FileSpreadsheet className="h-4 w-4 shrink-0" />
             <span>CSV Batch Analyzer</span>
           </button>
           <button
             onClick={() => setSubTab('audit')}
-            className={`flex items-center space-x-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+            className={`flex items-center space-x-2 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold transition ${
               subTab === 'audit'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-400 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <FileText className="h-4 w-4" />
+            <FileText className="h-4 w-4 shrink-0" />
             <span>Compliance Audit Trail</span>
           </button>
           <button
             onClick={() => setSubTab('system')}
-            className={`flex items-center space-x-2 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+            className={`flex items-center space-x-2 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-semibold transition ${
               subTab === 'system'
                 ? 'bg-blue-600 text-white shadow-sm'
                 : 'text-slate-400 hover:bg-slate-800 hover:text-white'
             }`}
           >
-            <Server className="h-4 w-4" />
+            <Server className="h-4 w-4 shrink-0" />
             <span>System Health & Ops</span>
           </button>
         </div>
@@ -217,16 +238,16 @@ export const UtilitiesView: React.FC = React.memo(() => {
       {/* ==================================================================== */}
       {subTab === 'csv' && (
         <div className="space-y-6">
-          <div className="rounded-xl border border-slate-800 bg-[#090e1a] p-6 shadow-xl">
+          <div className="rounded-xl border border-slate-800 bg-[#090e1a] p-4 sm:p-6 shadow-xl">
             <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
-              <FileSpreadsheet className="h-5 w-5 text-blue-400" />
+              <FileSpreadsheet className="h-5 w-5 shrink-0 text-blue-400" />
               <span>Offline TEP Batch Telemetry Analyzer</span>
             </h3>
             <p className="mt-1 text-xs text-slate-400">
               Upload custom TEP run CSVs (raw 52 variables or named sensors) to run zero-leakage causal feature extraction, calibrated risk scoring, and 21-class fault diagnosis.
             </p>
 
-            <div className="mt-6 flex flex-wrap items-center gap-4">
+            <div className="mt-5 sm:mt-6 flex flex-wrap items-center gap-2.5 sm:gap-4">
               <label className="flex cursor-pointer items-center space-x-2 rounded-lg border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-700 transition">
                 <Upload className="h-4 w-4 text-blue-400" />
                 <span>{selectedFile ? selectedFile.name : 'Choose CSV File...'}</span>
@@ -344,6 +365,8 @@ export const UtilitiesView: React.FC = React.memo(() => {
                           borderRadius: '8px',
                           fontSize: '12px',
                         }}
+                        labelStyle={{ color: '#94a3b8' }}
+                        labelFormatter={(val: any) => `Sample t=${val}`}
                       />
                       <ReferenceLine y={0.70} stroke="#f59e0b" strokeDasharray="3 3" label={{ value: 'WARNING (0.70)', fill: '#f59e0b', fontSize: 10 }} />
                       <ReferenceLine y={0.85} stroke="#ef4444" strokeDasharray="3 3" label={{ value: 'CRITICAL (0.85)', fill: '#ef4444', fontSize: 10 }} />
@@ -368,15 +391,15 @@ export const UtilitiesView: React.FC = React.memo(() => {
       {subTab === 'audit' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#090e1a] p-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
+              <div className="relative flex-1 sm:flex-initial min-w-[160px]">
                 <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-500" />
                 <input
                   type="text"
                   placeholder="Filter by action..."
                   value={searchAction}
                   onChange={(e) => setSearchAction(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-800/90 pl-8 pr-3 py-1.5 text-xs text-slate-200 outline-none focus:border-blue-500"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-800/90 pl-8 pr-3 py-1.5 text-xs text-slate-200 outline-none focus:border-blue-500"
                 />
               </div>
 
@@ -385,7 +408,7 @@ export const UtilitiesView: React.FC = React.memo(() => {
                 placeholder="Filter by user..."
                 value={searchUser}
                 onChange={(e) => setSearchUser(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-blue-500"
+                className="flex-1 sm:flex-initial min-w-[140px] rounded-lg border border-slate-700 bg-slate-800/90 px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-blue-500"
               />
 
               <button
@@ -407,13 +430,46 @@ export const UtilitiesView: React.FC = React.memo(() => {
             </a>
           </div>
 
-          {/* Audit Logs Table */}
-          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#090e1a]">
-            <table className="w-full text-left text-xs">
+          {/* Mobile Audit Logs Card List (< md) */}
+          <div className="md:hidden space-y-2">
+            {auditLogs.length === 0 ? (
+              <div className="rounded-xl border border-slate-800 bg-[#090e1a] p-4 text-center text-xs text-slate-500">
+                No audit records found.
+              </div>
+            ) : (
+              auditLogs.map((log) => (
+                <div key={log.id} className="rounded-xl border border-slate-800 bg-[#090e1a] p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-slate-400">#{log.id}</span>
+                    <span className="rounded bg-blue-950/80 px-2 py-0.5 text-[10px] font-mono font-semibold text-blue-300 border border-blue-800/50">
+                      {log.action}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-200 font-medium">{log.user}</span>
+                    <span className="font-mono text-slate-400">
+                      {new Date(log.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </span>
+                  </div>
+                  <div className="rounded bg-slate-950/70 p-2 font-mono text-[10px] text-slate-400 break-all">
+                    {JSON.stringify(log.details)}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Audit Logs Table (>= md) */}
+          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-800 bg-[#090e1a]">
+            <table className="w-full min-w-[600px] text-left text-xs">
               <thead className="border-b border-slate-800 bg-[#0e172a] text-slate-400">
                 <tr>
                   <th className="p-3">ID</th>
-                  <th className="p-3">Timestamp (UTC)</th>
+                  <th className="p-3">Timestamp (Local)</th>
                   <th className="p-3">Action</th>
                   <th className="p-3">Operator</th>
                   <th className="p-3">Details</th>
@@ -461,12 +517,12 @@ export const UtilitiesView: React.FC = React.memo(() => {
       {subTab === 'system' && (
         <div className="space-y-6">
           {/* Controls Bar: Hot-reload & Feed Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-[#090e1a] p-4">
-            <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 rounded-xl border border-slate-800 bg-[#090e1a] p-3.5 sm:p-4">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
               <button
                 onClick={handleHotReload}
                 disabled={isReloading}
-                className="flex items-center space-x-2 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow hover:bg-emerald-500 disabled:opacity-50 transition"
+                className="flex items-center space-x-2 rounded-lg bg-emerald-600 px-3 sm:px-4 py-2 text-xs font-semibold text-white shadow hover:bg-emerald-500 disabled:opacity-50 transition"
               >
                 <RefreshCw className={`h-4 w-4 ${isReloading ? 'animate-spin' : ''}`} />
                 <span>Hot-Reload Models from Disk</span>
@@ -489,19 +545,27 @@ export const UtilitiesView: React.FC = React.memo(() => {
               </button>
             </div>
 
-            <div className="flex items-center space-x-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="text-slate-400">Active Feed:</span>
               <button
                 onClick={() => handleSwitchFeed('replay')}
-                className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-slate-200 hover:border-slate-500"
+                className={`rounded border px-2.5 py-1 transition ${
+                  !isSimulatorActive
+                    ? 'border-blue-500 bg-blue-600 text-white font-semibold shadow-sm'
+                    : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-500'
+                }`}
               >
-                Switch to Replay
+                {!isSimulatorActive ? '● Replay Active' : 'Switch to Replay'}
               </button>
               <button
                 onClick={() => handleSwitchFeed('simulator')}
-                className="rounded border border-amber-600/40 bg-amber-600/20 px-2.5 py-1 text-amber-300 hover:bg-amber-600/30"
+                className={`rounded border px-2.5 py-1 transition ${
+                  isSimulatorActive
+                    ? 'border-amber-500 bg-amber-600 text-white font-semibold shadow-sm'
+                    : 'border-amber-600/40 bg-amber-600/20 text-amber-300 hover:bg-amber-600/30'
+                }`}
               >
-                Switch to Live Sim
+                {isSimulatorActive ? '● Live Sim Active' : 'Switch to Live Sim'}
               </button>
             </div>
           </div>
@@ -518,36 +582,57 @@ export const UtilitiesView: React.FC = React.memo(() => {
               <div className="rounded-xl border border-slate-800 bg-[#0e172a] p-4">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-300 mb-2">
                   <span>Model Bundle (XGBoost)</span>
-                  <HardDrive className="h-4 w-4 text-emerald-400" />
+                  <HardDrive className={`h-4 w-4 ${systemInfo.model_artifacts.bundle.exists ? 'text-emerald-400' : 'text-rose-400'}`} />
                 </div>
                 <div className="space-y-1 font-mono text-xs text-slate-400">
-                  <div>Status: <span className="text-emerald-400 font-bold">Loaded</span></div>
+                  <div>
+                    Status:{' '}
+                    <span className={systemInfo.model_artifacts.bundle.exists ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                      {systemInfo.model_artifacts.bundle.exists ? 'Loaded' : 'Missing'}
+                    </span>
+                  </div>
                   <div>Size: {systemInfo.model_artifacts.bundle.size_kb} KB</div>
-                  <div className="truncate">Updated: {systemInfo.model_artifacts.bundle.modified || 'N/A'}</div>
+                  <div className="truncate" title={systemInfo.model_artifacts.bundle.modified || ''}>
+                    Updated: {fmtArtifactDate(systemInfo.model_artifacts.bundle.modified)}
+                  </div>
                 </div>
               </div>
 
               <div className="rounded-xl border border-slate-800 bg-[#0e172a] p-4">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-300 mb-2">
                   <span>Pillar 2: LSTM-FCN</span>
-                  <HardDrive className="h-4 w-4 text-purple-400" />
+                  <HardDrive className={`h-4 w-4 ${systemInfo.model_artifacts.lstm_fcn.exists ? 'text-purple-400' : 'text-rose-400'}`} />
                 </div>
                 <div className="space-y-1 font-mono text-xs text-slate-400">
-                  <div>Status: <span className="text-purple-400 font-bold">Loaded (CPU)</span></div>
+                  <div>
+                    Status:{' '}
+                    <span className={systemInfo.model_artifacts.lstm_fcn.exists ? 'text-purple-400 font-bold' : 'text-rose-400 font-bold'}>
+                      {systemInfo.model_artifacts.lstm_fcn.exists ? 'Loaded (CPU)' : 'Missing (Fallback)'}
+                    </span>
+                  </div>
                   <div>Size: {systemInfo.model_artifacts.lstm_fcn.size_kb} KB</div>
-                  <div className="truncate">Updated: {systemInfo.model_artifacts.lstm_fcn.modified || 'N/A'}</div>
+                  <div className="truncate" title={systemInfo.model_artifacts.lstm_fcn.modified || ''}>
+                    Updated: {fmtArtifactDate(systemInfo.model_artifacts.lstm_fcn.modified)}
+                  </div>
                 </div>
               </div>
 
               <div className="rounded-xl border border-slate-800 bg-[#0e172a] p-4">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-300 mb-2">
                   <span>Pillar 3: Autoencoder</span>
-                  <HardDrive className="h-4 w-4 text-amber-400" />
+                  <HardDrive className={`h-4 w-4 ${systemInfo.model_artifacts.autoencoder.exists ? 'text-amber-400' : 'text-rose-400'}`} />
                 </div>
                 <div className="space-y-1 font-mono text-xs text-slate-400">
-                  <div>Status: <span className="text-amber-400 font-bold">Loaded (CPU)</span></div>
+                  <div>
+                    Status:{' '}
+                    <span className={systemInfo.model_artifacts.autoencoder.exists ? 'text-amber-400 font-bold' : 'text-rose-400 font-bold'}>
+                      {systemInfo.model_artifacts.autoencoder.exists ? 'Loaded (CPU)' : 'Missing (Fallback)'}
+                    </span>
+                  </div>
                   <div>Size: {systemInfo.model_artifacts.autoencoder.size_kb} KB</div>
-                  <div className="truncate">Updated: {systemInfo.model_artifacts.autoencoder.modified || 'N/A'}</div>
+                  <div className="truncate" title={systemInfo.model_artifacts.autoencoder.modified || ''}>
+                    Updated: {fmtArtifactDate(systemInfo.model_artifacts.autoencoder.modified)}
+                  </div>
                 </div>
               </div>
             </div>
@@ -583,7 +668,7 @@ export const UtilitiesView: React.FC = React.memo(() => {
                   <span>Runtime Environment</span>
                 </div>
                 <div className="space-y-2 font-mono text-xs text-slate-300">
-                  <div className="flex justify-between border-b border-slate-800/80 pb-1 items-center">
+                  <div className="flex flex-wrap justify-between gap-1.5 border-b border-slate-800/80 pb-1.5 items-center">
                     <span className="text-slate-400">Dataset Origin:</span>
                     {systemInfo.runtime.dataset_origin?.includes('real_tep') ? (
                       <span className="inline-flex items-center gap-1 rounded bg-emerald-950/80 border border-emerald-500/40 px-2 py-0.5 text-[11px] font-bold text-emerald-300">

@@ -61,6 +61,8 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
   const [warnClear, setWarnClear] = useState(0.62);
   const [critEnter, setCritEnter] = useState(0.85);
   const [critClear, setCritClear] = useState(0.77);
+  const [hysteresisError, setHysteresisError] = useState<string | null>(null);
+  const [alarmBanner, setAlarmBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Sync drawer values from server status strictly when primitive thresholds change
   const serverWarnEnter = status?.hysteresis_thresholds?.warn_enter;
@@ -74,6 +76,10 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
       setWarnClear(serverWarnClear);
       setCritEnter(serverCritEnter);
       setCritClear(serverCritClear);
+      setWarnEnterStr(serverWarnEnter.toFixed(2));
+      setWarnClearStr(serverWarnClear.toFixed(2));
+      setCritEnterStr(serverCritEnter.toFixed(2));
+      setCritClearStr(serverCritClear.toFixed(2));
     }
   }, [serverWarnEnter, serverWarnClear, serverCritEnter, serverCritClear]);
 
@@ -109,29 +115,80 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
       await updateAlarm(selectedAlarm.id, req);
       setSelectedAlarm(null);
       setOperatorNote('');
+      setAlarmBanner({ type: 'success', text: `Alarm #${selectedAlarm.id} updated to ${modalActionStatus}.` });
       await fetchAlarms();
     } catch (e: any) {
-      alert(`Failed to update alarm: ${e.message}`);
+      setAlarmBanner({ type: 'error', text: `Failed to update alarm: ${e.message}` });
     } finally {
       setIsSubmitting(false);
     }
   };
 
+  const [warnEnterStr, setWarnEnterStr] = useState('0.70');
+  const [warnClearStr, setWarnClearStr] = useState('0.62');
+  const [critEnterStr, setCritEnterStr] = useState('0.85');
+  const [critClearStr, setCritClearStr] = useState('0.77');
+
+  const syncStringsFromThresholds = (we: number, wc: number, ce: number, cc: number) => {
+    setWarnEnterStr(we.toFixed(2));
+    setWarnClearStr(wc.toFixed(2));
+    setCritEnterStr(ce.toFixed(2));
+    setCritClearStr(cc.toFixed(2));
+  };
+
+  // Validate hysteresis thresholds cleanly before sending to backend
+  const validateHysteresis = (): { err: string | null; values?: [number, number, number, number] } => {
+    const we = parseFloat(warnEnterStr);
+    const wc = parseFloat(warnClearStr);
+    const ce = parseFloat(critEnterStr);
+    const cc = parseFloat(critClearStr);
+    if ([we, wc, ce, cc].some((v) => Number.isNaN(v) || !Number.isFinite(v))) {
+      return { err: 'All four threshold fields must be valid decimal numbers.' };
+    }
+    if (wc < 0.05 || wc > 0.9 || we < 0.1 || we > 0.95) {
+      return { err: 'WARNING thresholds must stay within [0.05, 0.95].' };
+    }
+    if (cc < 0.05 || cc > 0.95 || ce < 0.2 || ce > 1.0) {
+      return { err: 'CRITICAL thresholds must stay within [0.05, 1.00].' };
+    }
+    if (wc >= we) {
+      return { err: 'Clear Warning must be strictly lower than Enter Warning (warnClear < warnEnter).' };
+    }
+    if (cc >= ce) {
+      return { err: 'Clear Critical must be strictly lower than Enter Critical (critClear < critEnter).' };
+    }
+    if (we > ce || wc > cc) {
+      return { err: 'CRITICAL thresholds must be greater than or equal to WARNING thresholds.' };
+    }
+    return { err: null, values: [we, wc, ce, cc] };
+  };
+
   // Handle Hysteresis Tuning submit
   const handleHysteresisSubmit = async () => {
+    const check = validateHysteresis();
+    if (check.err || !check.values) {
+      setHysteresisError(check.err);
+      return;
+    }
+    const [we, wc, ce, cc] = check.values;
+    setHysteresisError(null);
     try {
       await controlStream({
         action: 'update_hysteresis',
-        warn_enter: warnEnter,
-        warn_clear: warnClear,
-        crit_enter: critEnter,
-        crit_clear: critClear,
+        warn_enter: we,
+        warn_clear: wc,
+        crit_enter: ce,
+        crit_clear: cc,
       });
+      setWarnEnter(we);
+      setWarnClear(wc);
+      setCritEnter(ce);
+      setCritClear(cc);
       setIsHysteresisOpen(false);
       onRefreshStatus();
-      alert('ISA-18.2 deadband thresholds updated successfully.');
+      setAlarmBanner({ type: 'success', text: 'ISA-18.2 deadband thresholds updated successfully.' });
     } catch (e: any) {
-      alert(`Failed to update hysteresis: ${e.message}`);
+      setHysteresisError(e.message || 'Failed to update hysteresis thresholds.');
     }
   };
 
@@ -142,14 +199,32 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
       setHandoverData(data);
       setIsHandoverModalOpen(true);
     } catch (e: any) {
-      alert(`Failed to generate handover data: ${e.message}`);
+      setAlarmBanner({ type: 'error', text: `Failed to generate handover data: ${e.message}` });
     }
   };
 
   return (
     <div className="space-y-4">
+      {alarmBanner && (
+        <div
+          className={`flex items-center justify-between rounded-lg border px-4 py-2.5 text-xs ${
+            alarmBanner.type === 'success'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+          }`}
+        >
+          <span>{alarmBanner.text}</span>
+          <button
+            onClick={() => setAlarmBanner(null)}
+            className="ml-3 text-slate-400 hover:text-white"
+            aria-label="Dismiss message"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
       {/* Top Action Bar: Filters, Tuning Drawer, Shift Handover */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0c1427] p-4 shadow-lg">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0c1427] p-3.5 sm:p-4 shadow-lg">
         {/* Filters */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-semibold text-slate-400 flex items-center gap-1">
@@ -191,9 +266,13 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
         </div>
 
         {/* Right buttons: Hysteresis Tuning & Shift Handover */}
-        <div className="flex items-center space-x-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => setIsHysteresisOpen(true)}
+            onClick={() => {
+              syncStringsFromThresholds(warnEnter, warnClear, critEnter, critClear);
+              setHysteresisError(null);
+              setIsHysteresisOpen(true);
+            }}
             className="flex items-center space-x-1.5 rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
           >
             <Settings2 className="h-3.5 w-3.5 text-blue-400" />
@@ -210,9 +289,100 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
         </div>
       </div>
 
-      {/* Main Alarms Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#0c1427] shadow-xl">
-        <table className="w-full text-left text-xs">
+      {/* Mobile Alarms Card List (< md) */}
+      <div className="md:hidden space-y-2.5">
+        {alarms.length > 0 ? (
+          alarms.map((alarm) => {
+            const isCrit = alarm.severity === 'CRITICAL';
+            return (
+              <div
+                key={alarm.id}
+                className="rounded-xl border border-slate-800 bg-[#0c1427] p-3.5 shadow-lg space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-slate-300">#{alarm.id}</span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-bold ${
+                        isCrit
+                          ? 'bg-rose-950 text-rose-300 border border-rose-500/40'
+                          : 'bg-amber-950 text-amber-300 border border-amber-500/40'
+                      }`}
+                    >
+                      {isCrit ? <AlertOctagon className="h-3 w-3" /> : <AlertTriangle className="h-3 w-3" />}
+                      {alarm.severity}
+                    </span>
+                  </div>
+                  <span
+                    className={`inline-block rounded px-2 py-0.5 text-[10px] font-bold ${
+                      alarm.status === 'ACTIVE'
+                        ? 'bg-red-500/20 text-red-400 border border-red-500/30'
+                        : alarm.status === 'ACKNOWLEDGED'
+                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                        : alarm.status === 'RESOLVED'
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {alarm.status}
+                  </span>
+                </div>
+
+                <div>
+                  <div className="text-xs font-semibold text-sky-400">{alarm.top_unit}</div>
+                  <div className="text-xs font-medium text-slate-200 mt-0.5">{alarm.fault_diagnosis}</div>
+                  <div className="font-mono text-[10px] text-slate-400 mt-1">
+                    {new Date(alarm.timestamp).toLocaleTimeString()} • Step t={alarm.step} ({alarm.run_id})
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-2">
+                  <div className="min-w-0 text-[11px] text-slate-300">
+                    {alarm.acknowledged_by ? (
+                      <div>
+                        <span className="font-semibold text-slate-200">{alarm.acknowledged_by}</span>
+                        {alarm.operator_note && (
+                          <p className="text-[10px] text-slate-400 italic truncate">&ldquo;{alarm.operator_note}&rdquo;</p>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-slate-500">Unacknowledged</span>
+                    )}
+                  </div>
+
+                  {alarm.status === 'RESOLVED' || alarm.status === 'FALSE_ALARM' ? (
+                    <span
+                      title="Alarm closed"
+                      className="shrink-0 inline-block rounded border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-[11px] font-medium text-slate-500 cursor-default select-none"
+                    >
+                      Closed
+                    </span>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        setSelectedAlarm(alarm);
+                        setModalActionStatus(alarm.status === 'ACTIVE' ? 'ACKNOWLEDGED' : 'RESOLVED');
+                        setOperatorNote(alarm.operator_note ?? '');
+                      }}
+                      className="shrink-0 rounded border border-slate-700 bg-slate-800 px-3 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                    >
+                      Respond
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        ) : (
+          <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-6 text-center text-xs text-slate-500">
+            No active or matching alarms recorded in database.
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Main Alarms Table (>= md) */}
+      <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-800 bg-[#0c1427] shadow-xl">
+        <table className="w-full min-w-[740px] text-left text-xs">
           <thead className="border-b border-slate-800 bg-slate-900/90 text-[11px] uppercase tracking-wider text-slate-400">
             <tr>
               <th className="py-2.5 px-3">Alarm ID</th>
@@ -289,16 +459,25 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                       )}
                     </td>
                     <td className="py-2.5 px-3 text-right">
-                      <button
-                        onClick={() => {
-                          setSelectedAlarm(alarm);
-                          setModalActionStatus(alarm.status === 'ACTIVE' ? 'ACKNOWLEDGED' : 'RESOLVED');
-                          setOperatorNote(alarm.operator_note ?? '');
-                        }}
-                        className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
-                      >
-                        Respond
-                      </button>
+                      {alarm.status === 'RESOLVED' || alarm.status === 'FALSE_ALARM' ? (
+                        <span
+                          title="Alarm closed"
+                          className="inline-block rounded border border-slate-800 bg-slate-900/60 px-2.5 py-1 text-[11px] font-medium text-slate-500 cursor-default select-none"
+                        >
+                          Closed
+                        </span>
+                      ) : (
+                        <button
+                          onClick={() => {
+                            setSelectedAlarm(alarm);
+                            setModalActionStatus(alarm.status === 'ACTIVE' ? 'ACKNOWLEDGED' : 'RESOLVED');
+                            setOperatorNote(alarm.operator_note ?? '');
+                          }}
+                          className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-slate-700"
+                        >
+                          Respond
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -316,8 +495,8 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
 
       {/* Operator Action / Note Modal */}
       {selectedAlarm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4">
+          <div className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-4 sm:p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2 text-slate-100 font-bold">
                 <Edit3 className="h-4 w-4 text-blue-400" />
@@ -334,7 +513,7 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
             <div className="py-4 space-y-3 text-xs">
               <div>
                 <span className="text-slate-400 block mb-1">Target Action State:</span>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {(['ACKNOWLEDGED', 'RESOLVED', 'FALSE_ALARM'] as const).map((st) => (
                     <button
                       key={st}
@@ -395,8 +574,8 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
 
       {/* Hysteresis & Threshold Tuning Drawer Modal */}
       {isHysteresisOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-lg rounded-xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4">
+          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl border border-slate-700 bg-slate-900 p-4 sm:p-5 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2 text-slate-100 font-bold">
                 <Settings2 className="h-4 w-4 text-blue-400" />
@@ -415,6 +594,12 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                 Configure dual-threshold deadband hysteresis to eliminate alarm chattering around supervisory limits.
               </p>
 
+              {hysteresisError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-3 py-2 text-[11px] text-rose-200">
+                  {hysteresisError}
+                </div>
+              )}
+
               {/* Warning Deadband */}
               <div className="rounded-lg border border-amber-500/20 bg-amber-500/5 p-3 space-y-2">
                 <span className="font-semibold text-amber-300 block">
@@ -427,9 +612,9 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                       type="number"
                       step={0.01}
                       min={0.1}
-                      max={0.9}
-                      value={warnEnter}
-                      onChange={(e) => setWarnEnter(parseFloat(e.target.value))}
+                      max={0.95}
+                      value={warnEnterStr}
+                      onChange={(e) => { setWarnEnterStr(e.target.value); setHysteresisError(null); }}
                       className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-xs text-slate-200"
                     />
                   </div>
@@ -438,10 +623,10 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                     <input
                       type="number"
                       step={0.01}
-                      min={0.1}
+                      min={0.05}
                       max={0.9}
-                      value={warnClear}
-                      onChange={(e) => setWarnClear(parseFloat(e.target.value))}
+                      value={warnClearStr}
+                      onChange={(e) => { setWarnClearStr(e.target.value); setHysteresisError(null); }}
                       className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-xs text-slate-200"
                     />
                   </div>
@@ -461,8 +646,8 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                       step={0.01}
                       min={0.2}
                       max={1.0}
-                      value={critEnter}
-                      onChange={(e) => setCritEnter(parseFloat(e.target.value))}
+                      value={critEnterStr}
+                      onChange={(e) => { setCritEnterStr(e.target.value); setHysteresisError(null); }}
                       className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-xs text-slate-200"
                     />
                   </div>
@@ -471,10 +656,10 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                     <input
                       type="number"
                       step={0.01}
-                      min={0.2}
-                      max={1.0}
-                      value={critClear}
-                      onChange={(e) => setCritClear(parseFloat(e.target.value))}
+                      min={0.05}
+                      max={0.95}
+                      value={critClearStr}
+                      onChange={(e) => { setCritClearStr(e.target.value); setHysteresisError(null); }}
                       className="w-full rounded border border-slate-700 bg-slate-800 px-2 py-1 font-mono text-xs text-slate-200"
                     />
                   </div>
@@ -502,12 +687,12 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
 
       {/* Shift Handover Report Modal */}
       {isHandoverModalOpen && handoverData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 p-6 shadow-2xl max-h-[85vh] flex flex-col">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3 sm:p-4">
+          <div className="w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-900 p-4 sm:p-6 shadow-2xl max-h-[88vh] flex flex-col">
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <div className="flex items-center space-x-2 text-slate-100 font-bold">
-                <FileText className="h-5 w-5 text-blue-400" />
-                <span>Shift Handover & Plant Reliability Report</span>
+                <FileText className="h-5 w-5 shrink-0 text-blue-400" />
+                <span>Shift Handover &amp; Plant Reliability Report</span>
               </div>
               <button
                 onClick={() => setIsHandoverModalOpen(false)}
@@ -518,7 +703,7 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
             </div>
 
             <div className="py-4 space-y-4 overflow-y-auto text-xs flex-1 pr-1">
-              <div className="rounded-lg bg-slate-950 p-3 border border-slate-800 flex justify-between items-center">
+              <div className="rounded-lg bg-slate-950 p-3 border border-slate-800 flex flex-wrap justify-between items-center gap-2">
                 <div>
                   <h4 className="font-bold text-slate-200">{handoverData.report_title}</h4>
                   <p className="text-[11px] text-slate-400">{handoverData.generated_at}</p>
@@ -538,7 +723,7 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                 <div className="rounded border border-slate-800 bg-slate-950/60 p-2 space-y-1">
                   {handoverData.active_alarms.length > 0 ? (
                     handoverData.active_alarms.map((a) => (
-                      <div key={a.id} className="flex items-center justify-between py-1 border-b border-slate-800/40 text-[11px]">
+                      <div key={a.id} className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 border-b border-slate-800/40 text-[11px]">
                         <span className="font-mono text-slate-400">#{a.id}</span>
                         <span className="font-semibold text-rose-400">{a.severity}</span>
                         <span className="text-sky-300">{a.unit}</span>
@@ -559,7 +744,7 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
                 </h5>
                 <div className="rounded border border-slate-800 bg-slate-950/60 p-2 space-y-1 font-mono text-[10px]">
                   {handoverData.audit_logs.map((log) => (
-                    <div key={log.id} className="flex justify-between text-slate-400 py-0.5">
+                    <div key={log.id} className="flex flex-wrap justify-between gap-x-2 text-slate-400 py-0.5">
                       <span>[{log.time}]</span>
                       <span className="text-blue-300 font-semibold">{log.action}</span>
                       <span className="text-slate-300">{log.user}</span>
@@ -569,7 +754,7 @@ export const AlarmConsoleView: React.FC<AlarmConsoleViewProps> = React.memo(({
               </div>
             </div>
 
-            <div className="flex justify-between items-center border-t border-slate-800 pt-4">
+            <div className="flex flex-wrap justify-between items-center gap-2 border-t border-slate-800 pt-4">
               <span className="text-[10px] text-slate-500">
                 Official shift record stored in immutable SQLite audit journal.
               </span>

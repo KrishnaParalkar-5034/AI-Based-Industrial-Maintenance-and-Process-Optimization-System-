@@ -157,12 +157,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     // 2. P&ID Units
     Object.entries(PID_UNITS).forEach(([unitName, info]) => {
+      const sCount = info.measuredSensors.length;
+      const vCount = info.valves.length;
       items.push({
         id: `unit-${unitName}`,
         category: 'P&ID Units',
         title: unitName,
         subtitle: info.description,
-        tag: `${info.measuredSensors.length} sensors · ${info.valves.length} valves`,
+        tag: `${sCount} ${sCount === 1 ? 'sensor' : 'sensors'} · ${vCount} ${vCount === 1 ? 'valve' : 'valves'}`,
         icon: Layers,
         action: () => {
           onNavigate('/cockpit');
@@ -349,31 +351,31 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-20 bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
+    <div className="fixed inset-0 z-50 flex items-start justify-center px-3 pt-10 sm:px-4 sm:pt-20 bg-black/75 backdrop-blur-sm animate-in fade-in duration-100">
       <div
         className="w-full max-w-2xl overflow-hidden rounded-xl border border-slate-700/80 bg-[#0c1427] shadow-2xl transition-all"
         onKeyDown={handleKeyDown}
       >
         {/* Search Input Bar */}
-        <div className="flex items-center border-b border-slate-800 px-4 py-3">
-          <Search className="h-5 w-5 text-slate-400 mr-3 shrink-0" />
+        <div className="flex items-center border-b border-slate-800 px-3 sm:px-4 py-3">
+          <Search className="h-5 w-5 text-slate-400 mr-2.5 sm:mr-3 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search pages, P&ID units, sensors (e.g. xmeas_9), or actions..."
-            className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 outline-none font-sans"
+            placeholder="Search pages, P&ID units, sensors, or actions..."
+            className="w-full min-w-0 bg-transparent text-sm text-slate-100 placeholder-slate-500 outline-none font-sans"
           />
           {query && (
             <button
               onClick={() => setQuery('')}
-              className="text-xs text-slate-500 hover:text-slate-300 font-mono px-1"
+              className="text-xs text-slate-500 hover:text-slate-300 font-mono px-1 shrink-0"
             >
               Clear
             </button>
           )}
-          <kbd className="ml-2 rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-400">
+          <kbd className="ml-2 rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 shrink-0">
             ESC
           </kbd>
         </div>
@@ -381,7 +383,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {/* Results List */}
         <div
           ref={listRef}
-          className="max-h-[380px] overflow-y-auto p-2 divide-y divide-slate-800/40"
+          className="max-h-[60vh] sm:max-h-[380px] overflow-y-auto p-2 divide-y divide-slate-800/40"
         >
           {filteredCommands.length > 0 ? (
             filteredCommands.map((cmd, idx) => {
@@ -441,8 +443,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         </div>
 
         {/* Modal Footer Keybinds */}
-        <div className="flex items-center justify-between border-t border-slate-800 bg-[#090e1a] px-4 py-2 text-[11px] text-slate-400 font-mono">
-          <div className="flex items-center space-x-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-[#090e1a] px-3 sm:px-4 py-2 text-[11px] text-slate-400 font-mono">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span><kbd className="rounded bg-slate-800 px-1 text-[10px]">↑</kbd> <kbd className="rounded bg-slate-800 px-1 text-[10px]">↓</kbd> Navigate</span>
             <span><kbd className="rounded bg-slate-800 px-1 text-[10px]">↵</kbd> Select</span>
             <span><kbd className="rounded bg-slate-800 px-1 text-[10px]">ESC</kbd> Close</span>

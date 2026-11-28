@@ -136,6 +136,8 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
         self.current_step = 0
         self.active_fault = 0
         self.injected_onset: Optional[int] = None
+        self._fault_start_idx: int = 160
+        self._fault_gain: float = 1.0
         self.history = []
         self._generate_step() # Initial point
 
@@ -188,7 +190,7 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
             prev = np.array([self.history[-1][name] for name in TEP_SENSOR_NAMES], dtype=np.float32)
             if self.active_fault > 0 and self._active_fault_df is not None and self.injected_onset is not None:
                 rel_step = self.current_step - self.injected_onset
-                source_idx = min(160 + rel_step, len(self._active_fault_df) - 1)
+                source_idx = min(self._fault_start_idx + rel_step, len(self._active_fault_df) - 1)
                 raw_row = np.array([float(self._active_fault_df.iloc[source_idx][name]) for name in TEP_SENSOR_NAMES], dtype=np.float32)
                 pre_means = getattr(self, "_pre_onset_means", None)
                 if pre_means is None:
@@ -199,9 +201,15 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
                         pre_means = np.array([float(self._active_fault_df.iloc[0][name]) for name in TEP_SENSOR_NAMES], dtype=np.float32)
                     self._pre_onset_means = pre_means
                 delta = raw_row - pre_means
+                if self._fault_gain > 1.0:
+                    z_delta = np.abs(delta) / np.maximum(self.base_stds, 1e-3)
+                    # Amplify strictly fault-perturbed sensors so subtle closed-loop faults escalate without distorting baseline channels
+                    mult = np.where(z_delta > 2.0, self._fault_gain, 1.0).astype(np.float32)
+                    delta = delta * mult
                 blend = min(1.0, rel_step / 10.0)
                 target_val = self.base_means + delta
-                val = (1.0 - blend) * (self.base_means + 0.85 * (prev - self.base_means)) + blend * (target_val + e * 0.2)
+                fault_noise = self.rng.normal(0, self.base_stds * 0.15).astype(np.float32)
+                val = (1.0 - blend) * (self.base_means + 0.85 * (prev - self.base_means)) + blend * (target_val + fault_noise)
             elif self.active_fault > 0 and self.injected_onset is not None:
                 ramp = min(1.0, (self.current_step - self.injected_onset) / 15.0)
                 affected = [(self.active_fault * 2 + i) % self.n_sensors for i in range(3)]
@@ -233,6 +241,8 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
         self.active_fault = fault_id
         self.injected_onset = self.current_step
         self._pre_onset_means = None
+        self._fault_start_idx = 160
+        self._fault_gain = 1.0
         if fault_id > 0 and self.replay_df is not None:
             run_id = f"F{fault_id}_R1_d{fault_id:02d}_te"
             sub = self.replay_df[self.replay_df["run_id"] == run_id].sort_values("sample").reset_index(drop=True)
@@ -243,6 +253,21 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
                     self._pre_onset_means = np.array([float(pre_sub[name].mean()) for name in TEP_SENSOR_NAMES], dtype=np.float32)
                 else:
                     self._pre_onset_means = np.array([float(sub.iloc[0][name]) for name in TEP_SENSOR_NAMES], dtype=np.float32)
+
+                # Start at first visibly active post-onset region and calibrate targeted gain for PID-damped faults
+                vals = sub[TEP_SENSOR_NAMES].values.astype(np.float32)
+                post_vals = vals[160:] if len(vals) > 160 else vals
+                z_mat = np.abs(post_vals - self._pre_onset_means) / np.maximum(self.base_stds, 1e-3)
+                pmax_z = np.max(z_mat, axis=1)
+                active_hits = np.where(pd.Series(pmax_z).rolling(5, min_periods=1).mean().values > 2.2)[0]
+                if len(active_hits) > 0 and len(vals) > 160:
+                    start_offset = max(0, int(active_hits[0]) - 3)
+                    self._fault_start_idx = min(160 + start_offset, max(160, len(sub) - 60))
+                slice_z = pmax_z[max(0, self._fault_start_idx - 160):max(0, self._fault_start_idx - 160) + 80]
+                p90_z = float(np.percentile(slice_z, 90)) if len(slice_z) > 0 else 10.0
+                # Amplify only PID-damped faults (skip low-SNR modes 3, 9, 15 to preserve realistic challenge)
+                if fault_id not in (3, 9, 15) and p90_z < 9.0:
+                    self._fault_gain = float(np.clip(8.5 / max(p90_z, 1.0), 1.0, 2.35))
             else:
                 self._active_fault_df = None
         else:

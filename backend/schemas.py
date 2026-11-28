@@ -2,9 +2,18 @@
 Pydantic v2 Schemas for TEP Predictive Maintenance Backend API.
 Strict type validation for REST requests, responses, and real-time WebSocket frames.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _ensure_utc_datetime(value: Any) -> Any:
+    """Ensure naive datetimes read from SQLite are tagged with UTC before JSON serialization."""
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value and ("T" in value) and not value.endswith("Z") and ("+" not in value[10:]) and ("-" not in value[10:]):
+        return f"{value}Z"
+    return value
 
 
 class StreamControlRequest(BaseModel):
@@ -55,6 +64,11 @@ class AlarmResponse(BaseModel):
     operator_note: Optional[str] = None
     updated_at: datetime
 
+    @field_validator("timestamp", "updated_at", mode="before")
+    @classmethod
+    def _coerce_utc(cls, v: Any) -> Any:
+        return _ensure_utc_datetime(v)
+
     model_config = {"from_attributes": True}
 
 
@@ -64,6 +78,11 @@ class AuditLogResponse(BaseModel):
     action: str
     details: Dict[str, Any]
     user: str
+
+    @field_validator("timestamp", mode="before")
+    @classmethod
+    def _coerce_utc(cls, v: Any) -> Any:
+        return _ensure_utc_datetime(v)
 
     model_config = {"from_attributes": True}
 

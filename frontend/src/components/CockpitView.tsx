@@ -20,13 +20,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { TelemetryFrame } from '../types';
+import { StreamStatusResponse, TelemetryFrame } from '../types';
 import { PidDigitalTwin } from './PidDigitalTwin';
 import { UnitInspectorDrawer } from './UnitInspectorDrawer';
 
 interface CockpitViewProps {
   currentFrame: TelemetryFrame | null;
   history: TelemetryFrame[];
+  status?: StreamStatusResponse | null;
   selectedUnit: string | null;
   onSelectUnit: (unitName: string | null) => void;
   onOpenInExplorer?: (unitName: string) => void;
@@ -35,6 +36,7 @@ interface CockpitViewProps {
 export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
   currentFrame,
   history,
+  status,
   selectedUnit,
   onSelectUnit,
   onOpenInExplorer,
@@ -52,9 +54,15 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
   const alarmsCount = currentFrame?.alarms_in_10min ?? 0;
   const ttc = currentFrame?.ttc;
 
-  // Prepare chart series from history with useMemo
+  const warnEnter = status?.hysteresis_thresholds?.warn_enter ?? ttc?.warn_threshold ?? 0.70;
+  const warnClear = status?.hysteresis_thresholds?.warn_clear ?? 0.62;
+  const critEnter = status?.hysteresis_thresholds?.crit_enter ?? ttc?.crit_threshold ?? 0.85;
+  const critClear = status?.hysteresis_thresholds?.crit_clear ?? 0.77;
+
+  // Prepare chart series from history with unique monotonic key so cycle wraps remain seamless
   const chartData = useMemo(() => {
-    return history.map((f) => ({
+    return history.map((f, idx) => ({
+      uid: `${idx}:${f.step}`,
       step: f.step,
       ensemble: f.pillar_scores?.ensemble ?? f.risk_score,
       xgb: f.pillar_scores?.xgb ?? 0,
@@ -146,7 +154,9 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
           </div>
           <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
             <span>Deadbands:</span>
-            <span>WARN 0.70/0.62 • CRIT 0.85/0.77</span>
+            <span className="font-mono">
+              WARN {warnEnter.toFixed(2)}/{warnClear.toFixed(2)} • CRIT {critEnter.toFixed(2)}/{critClear.toFixed(2)}
+            </span>
           </div>
         </div>
 
@@ -157,7 +167,16 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
             <Clock className="h-4 w-4 text-amber-400" />
           </div>
           <div className="mt-2">
-            {ttc?.ttc_active && ttc.ttc_minutes ? (
+            {ttc?.breached || regime === 'CRITICAL' ? (
+              <div>
+                <span className="font-mono text-2xl font-extrabold text-rose-400">
+                  EXCEEDED <span className="text-sm font-normal text-rose-300">(0.0 min)</span>
+                </span>
+                <p className="mt-1 text-[11px] text-rose-300">
+                  Critical threshold breached — immediate operator review required.
+                </p>
+              </div>
+            ) : ttc?.ttc_active && ttc.ttc_minutes !== null && ttc.ttc_minutes !== undefined ? (
               <div>
                 <span className="font-mono text-3xl font-extrabold text-amber-400">
                   {ttc.ttc_minutes.toFixed(1)}{' '}
@@ -165,7 +184,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
                 </span>
                 <p className="mt-1 text-[11px] text-rose-300 flex items-center gap-1">
                   <TrendingUp className="h-3 w-3" />
-                  Climbing at +{(ttc.slope_per_min * 100).toFixed(2)}% risk/min
+                  Climbing at +{((ttc.slope_per_min ?? 0) * 100).toFixed(2)}% risk/min
                 </p>
               </div>
             ) : (
@@ -189,10 +208,10 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
               : 'border-slate-800 bg-[#0c1427]'
           }`}
         >
-          <div className="flex items-center justify-between text-xs text-slate-400">
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
             <span>ISA-18.2 Alarm Flood Rate</span>
             <span
-              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+              className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold ${
                 alarmFlood
                   ? 'bg-rose-600 text-white animate-pulse'
                   : 'bg-slate-800 text-slate-300'
@@ -238,7 +257,7 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
           </div>
 
           {/* Pillar Overlay Checkboxes */}
-          <div className="flex items-center space-x-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
             <label className="flex items-center space-x-1.5 cursor-pointer text-slate-300 hover:text-white">
               <input
                 type="checkbox"
@@ -286,7 +305,12 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={chartData} margin={{ top: 10, right: 20, left: -20, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="step" stroke="#64748b" tick={{ fontSize: 10 }} />
+              <XAxis
+                dataKey="uid"
+                stroke="#64748b"
+                tick={{ fontSize: 10 }}
+                tickFormatter={(val: string) => `t=${val.split(':')[1] ?? val}`}
+              />
               <YAxis domain={[0, 1.0]} stroke="#64748b" tick={{ fontSize: 10 }} ticks={[0, 0.25, 0.5, 0.7, 0.85, 1.0]} />
 
               <Tooltip
@@ -296,19 +320,21 @@ export const CockpitView: React.FC<CockpitViewProps> = React.memo(({
                   borderRadius: '8px',
                   fontSize: '11px',
                 }}
+                labelStyle={{ color: '#94a3b8' }}
+                labelFormatter={(val: string) => `Sample t=${val.split(':')[1] ?? val}`}
               />
 
               {/* Shaded Hysteresis Zones */}
               {/* Critical Zone */}
-              <ReferenceArea y1={0.85} y2={1.0} fill="#ef4444" fillOpacity={0.12} />
+              <ReferenceArea y1={critEnter} y2={1.0} fill="#ef4444" fillOpacity={0.12} />
               {/* Warning Zone */}
-              <ReferenceArea y1={0.70} y2={0.85} fill="#f59e0b" fillOpacity={0.08} />
+              <ReferenceArea y1={warnEnter} y2={critEnter} fill="#f59e0b" fillOpacity={0.08} />
 
               {/* Threshold Lines */}
-              <ReferenceLine y={0.85} stroke="#ef4444" strokeDasharray="4 4" label={{ value: 'CRIT (0.85)', fill: '#ef4444', fontSize: 10, position: 'insideTopRight' }} />
-              <ReferenceLine y={0.77} stroke="#ef4444" strokeDasharray="2 2" strokeOpacity={0.6} />
-              <ReferenceLine y={0.70} stroke="#f59e0b" strokeDasharray="4 4" label={{ value: 'WARN (0.70)', fill: '#f59e0b', fontSize: 10, position: 'insideTopRight' }} />
-              <ReferenceLine y={0.62} stroke="#f59e0b" strokeDasharray="2 2" strokeOpacity={0.6} />
+              <ReferenceLine y={critEnter} stroke="#ef4444" strokeDasharray="4 4" label={{ value: `CRIT (${critEnter.toFixed(2)})`, fill: '#ef4444', fontSize: 10, position: 'insideTopRight' }} />
+              <ReferenceLine y={critClear} stroke="#ef4444" strokeDasharray="2 2" strokeOpacity={0.6} />
+              <ReferenceLine y={warnEnter} stroke="#f59e0b" strokeDasharray="4 4" label={{ value: `WARN (${warnEnter.toFixed(2)})`, fill: '#f59e0b', fontSize: 10, position: 'insideTopRight' }} />
+              <ReferenceLine y={warnClear} stroke="#f59e0b" strokeDasharray="2 2" strokeOpacity={0.6} />
 
               {/* Multi-Pillar Lines */}
               {showEnsemble && (

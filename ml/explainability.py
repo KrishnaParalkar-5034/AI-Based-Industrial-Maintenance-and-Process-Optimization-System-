@@ -117,41 +117,78 @@ def compute_time_to_critical(
 ) -> Dict[str, Any]:
     """
     Compute Estimated Time-to-Critical (TTC) using trailing linear slope of smoothed risk.
-    Only calculated when process is in WARNING regime with a positive risk slope.
+    Calculates active ETA countdown in WARNING regime; reports threshold breach in CRITICAL.
     """
-    if current_risk < warn_threshold or current_risk >= crit_threshold:
+    n = len(risk_history)
+    k = min(n, window)
+    slope = 0.0
+    slope_per_min = 0.0
+    r2 = 0.0
+    if k >= 4:
+        y = risk_history[-k:]
+        x = np.arange(k)
+        x_mean = np.mean(x)
+        y_mean = np.mean(y)
+        slope = float(np.sum((x - x_mean) * (y - y_mean)) / (np.sum((x - x_mean)**2) + 1e-9))
+        slope_per_min = slope / max(sample_interval_min, 1e-6)
+        y_pred = slope * (x - x_mean) + y_mean
+        ss_res = float(np.sum((y - y_pred) ** 2))
+        ss_tot = float(np.sum((y - y_mean) ** 2))
+        r2 = float(np.clip(1.0 - (ss_res / (ss_tot + 1e-12)), 0.0, 1.0)) if ss_tot > 1e-12 else 0.0
+
+    if current_risk >= crit_threshold:
         return {
             "ttc_active": False,
-            "slope_per_sample": 0.0,
+            "breached": True,
+            "slope_per_sample": round(slope, 5),
+            "slope_per_min": round(slope_per_min, 5),
+            "r2": round(r2, 4),
+            "ttc_samples": 0,
+            "ttc_minutes": 0.0,
+            "warn_threshold": float(warn_threshold),
+            "crit_threshold": float(crit_threshold),
+            "message": "Critical threshold breached — immediate operator review required."
+        }
+
+    if current_risk < warn_threshold:
+        return {
+            "ttc_active": False,
+            "breached": False,
+            "slope_per_sample": round(slope, 5),
+            "slope_per_min": round(slope_per_min, 5),
+            "r2": round(r2, 4),
             "ttc_samples": None,
             "ttc_minutes": None,
+            "warn_threshold": float(warn_threshold),
+            "crit_threshold": float(crit_threshold),
             "message": "Process outside Warning transition regime."
         }
 
-    n = len(risk_history)
-    k = min(n, window)
     if k < 4:
         return {
             "ttc_active": False,
+            "breached": False,
             "slope_per_sample": 0.0,
+            "slope_per_min": 0.0,
+            "r2": 0.0,
             "ttc_samples": None,
             "ttc_minutes": None,
+            "warn_threshold": float(warn_threshold),
+            "crit_threshold": float(crit_threshold),
             "message": "Insufficient trend history (< 4 samples)."
         }
-
-    y = risk_history[-k:]
-    x = np.arange(k)
-    # Simple linear regression: slope = cov(x,y)/var(x)
-    x_mean = np.mean(x)
-    y_mean = np.mean(y)
-    slope = float(np.sum((x - x_mean) * (y - y_mean)) / (np.sum((x - x_mean)**2) + 1e-9))
 
     if slope <= 1e-4: # Flat or decreasing risk
         return {
             "ttc_active": False,
+            "breached": False,
             "slope_per_sample": round(slope, 5),
+            "slope_per_min": round(slope_per_min, 5),
+            "r2": round(r2, 4),
             "ttc_samples": None,
             "ttc_minutes": None,
+            "warn_threshold": float(warn_threshold),
+            "crit_threshold": float(crit_threshold),
             "message": "Elevated risk is currently stable or declining."
         }
 
@@ -161,9 +198,14 @@ def compute_time_to_critical(
 
     return {
         "ttc_active": True,
+        "breached": False,
         "slope_per_sample": round(slope, 5),
+        "slope_per_min": round(slope_per_min, 5),
+        "r2": round(r2, 4),
         "ttc_samples": int(round(est_samples)),
         "ttc_minutes": round(est_minutes, 1),
+        "warn_threshold": float(warn_threshold),
+        "crit_threshold": float(crit_threshold),
         "message": f"Estimated {round(est_minutes, 0):.0f} min until Critical threshold."
     }
 
@@ -184,7 +226,7 @@ def generate_prescriptive_actions(
             "urgency": "NOMINAL",
             "diagnosed_fault": "Nominal Operation",
             "action_title": "Nominal Plant Operating State",
-            "primary_unit": primary_unit if primary_unit else "All Units",
+            "primary_unit": "All Units (Nominal)",
             "action_steps": [
                 "Nominal Operation — No corrective action required.",
                 "Process variables and control loops operating within statistical baseline envelopes.",

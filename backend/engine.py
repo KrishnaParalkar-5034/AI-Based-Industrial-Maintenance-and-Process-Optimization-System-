@@ -225,7 +225,7 @@ class ProcessInferenceEngine:
         alarm_eval = self.alarm_mgr.evaluate_step(smoothed_risk, step)
         regime = alarm_eval["regime"]
 
-        # Fault Isolation & Diagnosis (Never diagnose Fault 0: Normal on active alarms)
+        # Fault Isolation & Diagnosis (Strictly align Rank #1 with calibrated plant regime)
         non_zero_probs = multi_probs[1:]
         best_non_zero_idx = int(np.argmax(non_zero_probs)) + 1
         best_non_zero_conf = float(non_zero_probs[best_non_zero_idx - 1])
@@ -242,20 +242,35 @@ class ProcessInferenceEngine:
 
             # Top-3 diagnoses prioritizing candidate disturbance physics
             top_3_indices = [int(i) + 1 for i in np.argsort(non_zero_probs)[::-1][:3]]
+            top_3_faults = []
+            for f_idx in top_3_indices:
+                f_info = TEP_FAULT_DEFINITIONS.get(f_idx, {"name": f"Fault {f_idx}"})
+                top_3_faults.append({
+                    "fault_id": int(f_idx),
+                    "name": f_info["name"],
+                    "confidence": float(round(multi_probs[f_idx], 3))
+                })
         else:
             top_fault_id = 0
-            top_fault_conf = float(multi_probs[0])
+            normal_conf = float(min(0.999, max(1.0 - smoothed_risk, float(multi_probs[0]))))
+            top_fault_conf = normal_conf
             top_fault_name = "Normal Operation"
-            top_3_indices = [int(i) for i in np.argsort(multi_probs)[::-1][:3]]
-
-        top_3_faults = []
-        for f_idx in top_3_indices:
-            f_info = TEP_FAULT_DEFINITIONS.get(f_idx, {"name": f"Fault {f_idx}"})
-            top_3_faults.append({
-                "fault_id": int(f_idx),
-                "name": f_info["name"],
-                "confidence": float(round(multi_probs[f_idx], 3))
-            })
+            residual = max(0.0, 1.0 - normal_conf)
+            nz_sum = float(np.sum(non_zero_probs)) + 1e-9
+            runner_up_indices = [int(i) + 1 for i in np.argsort(non_zero_probs)[::-1][:2]]
+            top_3_faults = [{
+                "fault_id": 0,
+                "name": TEP_FAULT_DEFINITIONS.get(0, {}).get("name", "Normal Operation"),
+                "confidence": float(round(normal_conf, 3))
+            }]
+            for f_idx in runner_up_indices:
+                f_info = TEP_FAULT_DEFINITIONS.get(f_idx, {"name": f"Fault {f_idx}"})
+                scaled_conf = residual * (float(multi_probs[f_idx]) / nz_sum)
+                top_3_faults.append({
+                    "fault_id": int(f_idx),
+                    "name": f_info["name"],
+                    "confidence": float(round(scaled_conf, 3))
+                })
 
         # 4. TreeSHAP & Unit Attribution
         shap_res = compute_exact_shap_attributions(self.bundle["xgb_binary"], feat_cols, X_scaled[0], top_k=8)
@@ -263,7 +278,12 @@ class ProcessInferenceEngine:
         primary_unit = shap_res["primary_contributing_unit"]
 
         # 5. Estimated Time-to-Critical (TTC)
-        ttc = compute_time_to_critical(np.array(self.recent_risk_history), smoothed_risk)
+        ttc = compute_time_to_critical(
+            np.array(self.recent_risk_history),
+            smoothed_risk,
+            warn_threshold=self.alarm_mgr.warn_enter,
+            crit_threshold=self.alarm_mgr.crit_enter,
+        )
 
         # 6. Read-out sensor readings and deviations
         readings = {}
@@ -369,6 +389,7 @@ class ProcessInferenceEngine:
             },
             "fault_onset_sample": onset_step,
             "inference_latency_ms": self.last_latency_ms,
+            "top_drivers": shap_res["top_drivers"],
             "prescriptive_actions": prescriptive
         }
 

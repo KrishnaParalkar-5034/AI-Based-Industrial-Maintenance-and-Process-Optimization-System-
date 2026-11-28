@@ -26,6 +26,7 @@ export function App() {
   const [activeAlarmsCount, setActiveAlarmsCount] = useState<number>(0);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const [isInjectModalOpen, setIsInjectModalOpen] = useState(false);
+  const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
 
   // Single permanent root-mounted WebSocket connection
   const { currentFrame, history, isConnected, latencyMs } = useTelemetrySocket();
@@ -45,6 +46,7 @@ export function App() {
       window.history.pushState({}, '', route);
     }
     setCurrentRoute(route);
+    setIsMobileNavOpen(false);
   }, []);
 
   // Status polling for system playback & alarm telemetry
@@ -60,11 +62,9 @@ export function App() {
       const active = await getAlarms('ACTIVE', undefined, 50);
       setActiveAlarmsCount(active.length);
     } catch (e) {
-      if (currentFrame && currentFrame.regime !== 'NORMAL') {
-        setActiveAlarmsCount(1);
-      }
+      console.warn('Alarm poll deferred:', e);
     }
-  }, [currentFrame?.regime]);
+  }, []);
 
   useEffect(() => {
     refreshStatus();
@@ -189,7 +189,7 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#080d1a] text-slate-100 font-sans antialiased">
-      {/* 1. Left SCADA Navigation Sidebar */}
+      {/* 1. Left SCADA Navigation Sidebar (Off-canvas drawer on < md) */}
       <Sidebar
         currentRoute={currentRoute}
         onRouteChange={handleNavigate}
@@ -197,6 +197,8 @@ export function App() {
         isConnected={isConnected}
         latencyMs={latencyMs}
         onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
+        isMobileOpen={isMobileNavOpen}
+        onCloseMobile={() => setIsMobileNavOpen(false)}
       />
 
       {/* 2. Main Workstation Panel */}
@@ -209,14 +211,16 @@ export function App() {
           onRefreshStatus={refreshStatus}
           isInjectModalOpen={isInjectModalOpen}
           onToggleInjectModal={setIsInjectModalOpen}
+          onOpenMobileNav={() => setIsMobileNavOpen(true)}
         />
 
         {/* Scrollable View Content Canvas */}
-        <main className="flex-1 min-w-0 overflow-y-auto px-5 py-4 bg-[#080d1a]">
+        <main className="flex-1 min-w-0 overflow-y-auto px-3 sm:px-5 py-3 sm:py-4 bg-[#080d1a]">
           {(currentRoute === '/cockpit' || currentRoute === '/') && (
             <CockpitView
               currentFrame={currentFrame}
               history={history}
+              status={status}
               selectedUnit={selectedUnit}
               onSelectUnit={setSelectedUnit}
               onOpenInExplorer={handleOpenInExplorer}
@@ -247,20 +251,20 @@ export function App() {
           )}
 
           {currentRoute === '/utilities' && (
-            <UtilitiesView />
+            <UtilitiesView status={status} onRefreshStatus={refreshStatus} />
           )}
         </main>
 
         {/* Minimal Control-Room Footer */}
-        <footer className="h-6 border-t border-slate-800/80 bg-[#070b16] px-3 flex items-center justify-between text-[10px] text-slate-500 font-mono select-none shrink-0">
-          <div className="flex items-center space-x-2">
-            <span>Tennessee Eastman Process Predictive Maintenance</span>
-            <span>•</span>
-            <span>Downs & Vogel Benchmark</span>
+        <footer className="min-h-6 border-t border-slate-800/80 bg-[#070b16] px-3 py-1 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px] text-slate-500 font-mono select-none shrink-0">
+          <div className="flex items-center space-x-2 min-w-0">
+            <span className="truncate">Tennessee Eastman Process Predictive Maintenance</span>
+            <span className="hidden md:inline">•</span>
+            <span className="hidden md:inline">Downs & Vogel Benchmark</span>
           </div>
-          <div className="flex items-center space-x-2.5">
-            <span>Advisory Decision Support</span>
-            <span>•</span>
+          <div className="flex items-center space-x-2.5 shrink-0">
+            <span className="hidden sm:inline">Advisory Decision Support</span>
+            <span className="hidden sm:inline">•</span>
             <span className="text-amber-400/90 font-medium">Zero Physical Actuation Protocol</span>
           </div>
         </footer>
