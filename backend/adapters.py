@@ -42,18 +42,45 @@ class BaseTelemetryAdapter(ABC):
 class TEPReplayAdapter(BaseTelemetryAdapter):
     """
     Replay adapter streaming pre-computed held-out TEP test runs (real or synthetic).
-    Supports time scrubbing, jumping, and switching between runs.
+    Supports time scrubbing, jumping, switching between runs, and a built-in
+    cyclic standard demo scenario (Normal -> Warning -> Critical -> Recovery -> Normal).
     """
     def __init__(self, test_df: pd.DataFrame, window_len: int = 50):
         self.test_df = test_df.copy()
         self.window_len = window_len
         self.runs = sorted(self.test_df["run_id"].unique())
+        self._demo_cycle_df: Optional[pd.DataFrame] = None
+        
+        # Build Standard Demo Cycle if F0 and F1 exist
+        has_f0 = "F0_R1_d00_te" in self.test_df["run_id"].values
+        has_f1 = "F1_R1_d01_te" in self.test_df["run_id"].values
+        if has_f0 and has_f1:
+            try:
+                sub_f0 = self.test_df[self.test_df["run_id"] == "F0_R1_d00_te"].sort_values("sample").reset_index(drop=True)
+                sub_f1 = self.test_df[self.test_df["run_id"] == "F1_R1_d01_te"].sort_values("sample").reset_index(drop=True)
+                part1 = sub_f0.iloc[20:45].copy()    # 25 normal baseline steps
+                part2 = sub_f1.iloc[170:190].copy()  # 20 incipient drift & critical steps
+                part3 = sub_f0.iloc[45:90].copy()    # 45 simulated recovery & stabilization steps
+                cycle_raw = pd.concat([part1, part2, part3], ignore_index=True)
+                cycle_raw["sample"] = np.arange(len(cycle_raw), dtype=int)
+                cycle_raw["run_id"] = "STANDARD_DEMO_CYCLE"
+                sensor_cols = [c for c in TEP_SENSOR_NAMES if c in cycle_raw.columns]
+                self._demo_cycle_df = compute_causal_features(cycle_raw, sensor_cols)
+                self.runs = ["STANDARD_DEMO_CYCLE"] + [r for r in self.runs if r != "STANDARD_DEMO_CYCLE"]
+            except Exception as ex:
+                print(f"[TEPReplayAdapter] Standard demo cycle build deferred: {ex}")
+
         self.current_run_id: str = self.runs[0] if self.runs else "RUN_00"
         self._cached_run_df: pd.DataFrame = pd.DataFrame()
         self._onset_step: Optional[int] = None
         self._load_cached_run()
 
     def _load_cached_run(self):
+        if self.current_run_id == "STANDARD_DEMO_CYCLE" and self._demo_cycle_df is not None:
+            self._cached_run_df = self._demo_cycle_df
+            self._onset_step = 25
+            return
+
         sub = self.test_df[self.test_df["run_id"] == self.current_run_id].sort_values("sample").reset_index(drop=True)
         # Compute multi-scale causal features on-the-fly if not precomputed in slim parquet (~40ms once per run)
         has_human_features = "A Feed Flow_m10" in sub.columns
@@ -86,7 +113,7 @@ class TEPReplayAdapter(BaseTelemetryAdapter):
 
     def get_step_data(self, step: int) -> Tuple[pd.Series, pd.DataFrame, Optional[int]]:
         total = len(self._cached_run_df)
-        safe_step = max(0, min(step, total - 1))
+        safe_step = (step % total) if total > 0 else 0
         curr_row = self._cached_run_df.iloc[safe_step]
         # Return trailing window for rolling/frozen checks
         start_idx = max(0, safe_step - self.window_len + 1)
@@ -109,6 +136,8 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
         self.current_step = 0
         self.active_fault = 0
         self.injected_onset: Optional[int] = None
+        self._fault_start_idx: int = 160
+        self._fault_gain: float = 1.0
         self.history = []
         self._generate_step() # Initial point
 
@@ -161,7 +190,7 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
             prev = np.array([self.history[-1][name] for name in TEP_SENSOR_NAMES], dtype=np.float32)
             if self.active_fault > 0 and self._active_fault_df is not None and self.injected_onset is not None:
                 rel_step = self.current_step - self.injected_onset
-                source_idx = min(160 + rel_step, len(self._active_fault_df) - 1)
+                source_idx = min(self._fault_start_idx + rel_step, len(self._active_fault_df) - 1)
                 raw_row = np.array([float(self._active_fault_df.iloc[source_idx][name]) for name in TEP_SENSOR_NAMES], dtype=np.float32)
                 pre_means = getattr(self, "_pre_onset_means", None)
                 if pre_means is None:
@@ -172,9 +201,15 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
                         pre_means = np.array([float(self._active_fault_df.iloc[0][name]) for name in TEP_SENSOR_NAMES], dtype=np.float32)
                     self._pre_onset_means = pre_means
                 delta = raw_row - pre_means
+                if self._fault_gain > 1.0:
+                    z_delta = np.abs(delta) / np.maximum(self.base_stds, 1e-3)
+                    # Amplify strictly fault-perturbed sensors so subtle closed-loop faults escalate without distorting baseline channels
+                    mult = np.where(z_delta > 2.0, self._fault_gain, 1.0).astype(np.float32)
+                    delta = delta * mult
                 blend = min(1.0, rel_step / 10.0)
                 target_val = self.base_means + delta
-                val = (1.0 - blend) * (self.base_means + 0.85 * (prev - self.base_means)) + blend * (target_val + e * 0.2)
+                fault_noise = self.rng.normal(0, self.base_stds * 0.15).astype(np.float32)
+                val = (1.0 - blend) * (self.base_means + 0.85 * (prev - self.base_means)) + blend * (target_val + fault_noise)
             elif self.active_fault > 0 and self.injected_onset is not None:
                 ramp = min(1.0, (self.current_step - self.injected_onset) / 15.0)
                 affected = [(self.active_fault * 2 + i) % self.n_sensors for i in range(3)]
@@ -206,6 +241,8 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
         self.active_fault = fault_id
         self.injected_onset = self.current_step
         self._pre_onset_means = None
+        self._fault_start_idx = 160
+        self._fault_gain = 1.0
         if fault_id > 0 and self.replay_df is not None:
             run_id = f"F{fault_id}_R1_d{fault_id:02d}_te"
             sub = self.replay_df[self.replay_df["run_id"] == run_id].sort_values("sample").reset_index(drop=True)
@@ -216,6 +253,21 @@ class LiveSimulatorAdapter(BaseTelemetryAdapter):
                     self._pre_onset_means = np.array([float(pre_sub[name].mean()) for name in TEP_SENSOR_NAMES], dtype=np.float32)
                 else:
                     self._pre_onset_means = np.array([float(sub.iloc[0][name]) for name in TEP_SENSOR_NAMES], dtype=np.float32)
+
+                # Start at first visibly active post-onset region and calibrate targeted gain for PID-damped faults
+                vals = sub[TEP_SENSOR_NAMES].values.astype(np.float32)
+                post_vals = vals[160:] if len(vals) > 160 else vals
+                z_mat = np.abs(post_vals - self._pre_onset_means) / np.maximum(self.base_stds, 1e-3)
+                pmax_z = np.max(z_mat, axis=1)
+                active_hits = np.where(pd.Series(pmax_z).rolling(5, min_periods=1).mean().values > 2.2)[0]
+                if len(active_hits) > 0 and len(vals) > 160:
+                    start_offset = max(0, int(active_hits[0]) - 3)
+                    self._fault_start_idx = min(160 + start_offset, max(160, len(sub) - 60))
+                slice_z = pmax_z[max(0, self._fault_start_idx - 160):max(0, self._fault_start_idx - 160) + 80]
+                p90_z = float(np.percentile(slice_z, 90)) if len(slice_z) > 0 else 10.0
+                # Amplify only PID-damped faults (skip low-SNR modes 3, 9, 15 to preserve realistic challenge)
+                if fault_id not in (3, 9, 15) and p90_z < 9.0:
+                    self._fault_gain = float(np.clip(8.5 / max(p90_z, 1.0), 1.0, 2.35))
             else:
                 self._active_fault_df = None
         else:

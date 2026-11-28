@@ -11,7 +11,10 @@ import {
   SystemInfo,
 } from './types';
 
-const API_BASE = '/api/v1';
+const envBase = import.meta.env.VITE_API_BASE_URL;
+const API_BASE = envBase !== undefined && envBase !== ''
+  ? `${envBase.replace(/\/$/, '')}/api/v1`
+  : (import.meta.env.PROD ? '/api/v1' : 'http://127.0.0.1:8000/api/v1');
 
 export async function getStreamStatus(): Promise<StreamStatusResponse> {
   const res = await fetch(`${API_BASE}/stream/status`);
@@ -25,7 +28,11 @@ export async function controlStream(req: StreamControlRequest): Promise<any> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
-  if (!res.ok) throw new Error(`Stream control action failed: ${res.statusText}`);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const msg = typeof err.detail === 'string' ? err.detail : JSON.stringify(err.detail || res.statusText);
+    throw new Error(msg || `Stream control action failed (${res.status})`);
+  }
   return res.json();
 }
 

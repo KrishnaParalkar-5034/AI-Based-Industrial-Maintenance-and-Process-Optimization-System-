@@ -173,6 +173,38 @@ def test_live_simulator_fault_14_injection():
     assert frame["regime"] == "NORMAL"
 
 
+def test_live_simulator_fault_4_injection():
+    """Assert LiveSimulatorAdapter escalates on localized Fault 4 and diagnoses Fault 4 cleanly."""
+    engine = ProcessInferenceEngine()
+    sim_adapter = LiveSimulatorAdapter(bundle=engine.bundle)
+    engine.adapter = sim_adapter
+    engine.alarm_mgr.reset()
+    engine.recent_risk_history.clear()
+
+    for step in range(15):
+        frame = engine.process_step(step)
+    assert frame["risk_score"] < 0.40
+
+    sim_adapter.inject_fault(4)
+    max_risk = 0.0
+    for step in range(15, 70):
+        frame = engine.process_step(step)
+        max_risk = max(max_risk, frame["risk_score"])
+    assert max_risk >= 0.70, f"Fault 4 failed to trip alarm: {max_risk}"
+    assert frame["regime"] in ["WARNING", "CRITICAL"]
+    assert frame["top_fault_id"] == 4
+    if frame["regime"] == "CRITICAL":
+        assert frame["ttc"].get("breached") is True
+
+    sim_adapter.inject_fault(0)
+    for step in range(70, 125):
+        frame = engine.process_step(step)
+    assert frame["risk_score"] < 0.40
+    assert frame["regime"] == "NORMAL"
+    assert frame["top_3_faults"][0]["fault_id"] == 0
+    assert frame["prescriptive_actions"]["primary_unit"] == "All Units (Nominal)"
+
+
 def test_hot_reload_endpoint():
     """Verify POST /api/v1/models/reload hot-reloads artifacts and refreshes adapters."""
     res = client.post("/api/v1/models/reload")

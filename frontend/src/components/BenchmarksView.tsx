@@ -209,7 +209,7 @@ export const BenchmarksView: React.FC = React.memo(() => {
             </h3>
           </div>
           <span className="text-[11px] font-mono text-slate-400">
-            N = 47 Held-Out Runs • 4-Decimal Precision
+            N = {earlyWarning?.total_test_runs ?? 22} Held-Out Runs • 4-Decimal Precision
           </span>
         </div>
 
@@ -217,12 +217,12 @@ export const BenchmarksView: React.FC = React.memo(() => {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-slate-800 bg-slate-900/90 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
-                <th className="py-3 px-4 font-semibold">Model Architecture / Pillar</th>
-                <th className="py-3 px-4 font-semibold text-right">Precision</th>
-                <th className="py-3 px-4 font-semibold text-right">Recall</th>
-                <th className="py-3 px-4 font-semibold text-right">F1 Score</th>
-                <th className="py-3 px-4 font-semibold text-right">ROC-AUC</th>
-                <th className="py-3 px-4 font-semibold">Role in Heterogeneous Stack</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">Model Architecture / Pillar</th>
+                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Precision</th>
+                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">Recall</th>
+                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">F1 Score</th>
+                <th className="py-3 px-4 font-semibold text-right whitespace-nowrap">ROC-AUC</th>
+                <th className="py-3 px-4 font-semibold whitespace-nowrap">Role in Heterogeneous Stack</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60 font-mono text-xs">
@@ -359,7 +359,7 @@ export const BenchmarksView: React.FC = React.memo(() => {
           </div>
           <h4 className="text-sm font-bold text-white mb-2">Deep Autoencoder Safety Net</h4>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Trained exclusively on 500 clean nominal steady-state runs. Flags deviations whenever reconstruction MSE exceeds calibrated $3\sigma$ threshold, guarding against zero-day or unmodeled plant faults.
+            Trained exclusively on clean nominal steady-state runs. Flags deviations whenever reconstruction MSE exceeds calibrated 3σ threshold, guarding against zero-day or unmodeled plant faults.
           </p>
         </div>
       </div>

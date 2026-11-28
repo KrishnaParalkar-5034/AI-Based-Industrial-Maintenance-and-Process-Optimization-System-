@@ -29,12 +29,15 @@ export interface TelemetryFrame {
   }>;
   ttc: {
     ttc_active: boolean;
+    breached?: boolean;
     ttc_minutes: number | null;
     ttc_samples: number | null;
     slope_per_min: number;
+    slope_per_sample?: number;
     r2: number;
     warn_threshold: number;
     crit_threshold: number;
+    message?: string;
   };
   pillar_scores: {
     xgb: number;
@@ -46,6 +49,7 @@ export interface TelemetryFrame {
   inference_latency_ms: number;
   adapter_type?: 'replay' | 'simulator';
   active_fault?: number;
+  top_drivers?: ExplainabilityResponse['top_drivers'];
   prescriptive_actions: {
     urgency: string;
     diagnosed_fault: string;

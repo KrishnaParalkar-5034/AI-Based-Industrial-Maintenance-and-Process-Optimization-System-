@@ -62,6 +62,16 @@ def test_stream_status_and_control():
     assert updated_res.json()["speed"] == 2.5
     assert updated_res.json()["is_playing"] is False
 
+    # 6. Verify invalid inverted hysteresis is rejected with 422
+    bad_h = client.post("/api/v1/stream/control", json={
+        "action": "update_hysteresis",
+        "warn_enter": 0.65,
+        "warn_clear": 0.75,
+        "crit_enter": 0.85,
+        "crit_clear": 0.77,
+    })
+    assert bad_h.status_code == 422
+
 
 def test_explainability_endpoint():
     """Verify exact TreeSHAP feature attributions and P&ID unit breakdown."""
@@ -75,6 +85,11 @@ def test_explainability_endpoint():
     assert "top_drivers" in data
     assert len(data["top_drivers"]) > 0
     assert "unit_attributions_pct" in data
+    # Ensure explicit run_id parameter is respected without mutating active run
+    f1_res = client.get("/api/v1/explain/F1_R1_d01_te/210")
+    assert f1_res.status_code == 200
+    assert f1_res.json()["run_id"] == "F1_R1_d01_te"
+    assert f1_res.json()["prescriptive_actions"]["urgency"] in ["PROACTIVE", "IMMEDIATE"]
     # Ensure all 6 P&ID units exist in attribution map
     assert "Reactor" in data["unit_attributions_pct"]
     assert "Product Stripper" in data["unit_attributions_pct"]
@@ -120,6 +135,7 @@ def test_alarm_management_and_audit():
     updated = patch_res.json()
     assert updated["status"] == "ACKNOWLEDGED"
     assert updated["acknowledged_by"] == "SeniorOperator-Jane"
+    assert updated["timestamp"].endswith(("Z", "+00:00"))
 
 
 def test_models_benchmark_and_shift_handover():

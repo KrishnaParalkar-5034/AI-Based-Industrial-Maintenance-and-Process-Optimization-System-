@@ -84,10 +84,11 @@ export const PidDigitalTwin: React.FC<PidDigitalTwinProps> = React.memo(({
   const strpTemp = readings['Stripper Temperature']?.toFixed(1) ?? '65.8';
   const strpLevel = clampLevel(readings['Stripper Level'], 72.19, 50.0);
   const compWork = readings['Compressor Work']?.toFixed(0) ?? '341';
+  const condCwTemp = readings['Condenser Cooling Water Outlet Temp']?.toFixed(1) ?? '77.3';
 
   return (
-    <div className="relative rounded-xl border border-slate-800 bg-[#090e1a] p-3.5 shadow-xl">
-      <div className="mb-2 flex items-center justify-between">
+    <div className="relative rounded-xl border border-slate-800 bg-[#090e1a] p-3 shadow-xl">
+      <div className="mb-1.5 flex items-center justify-between">
         <div>
           <h2 className="text-sm font-bold tracking-wide text-slate-100 flex items-center gap-2">
             <span>P&ID Digital Twin & Causal Unit Attribution</span>
@@ -112,11 +113,14 @@ export const PidDigitalTwin: React.FC<PidDigitalTwinProps> = React.memo(({
       </div>
 
       {/* SVG Canvas */}
+      <div className="sm:hidden mb-1.5 flex items-center justify-end text-[10px] font-mono text-slate-400">
+        <span>Swipe horizontally to inspect full P&amp;ID →</span>
+      </div>
       <div className="w-full overflow-x-auto">
         <svg
           viewBox="0 0 960 445"
-          className="w-full min-w-[720px] select-none font-sans max-h-[415px]"
-          style={{ maxHeight: '415px' }}
+          className="w-full min-w-[720px] select-none font-sans max-h-[355px]"
+          style={{ maxHeight: '355px' }}
         >
           <defs>
             {/* Pipe Flow Animation Style */}
@@ -406,25 +410,25 @@ export const PidDigitalTwin: React.FC<PidDigitalTwinProps> = React.memo(({
                   x="475"
                   y="85"
                   width="110"
-                  height="90"
+                  height="95"
                   rx="12"
                   fill={t.fill}
                   stroke={t.stroke}
                   strokeWidth={t.isSelected ? 3 : 2}
                   className="hover:stroke-sky-400"
                 />
-                <text x="530" y="110" fill={t.text} fontSize="11" fontWeight="bold" textAnchor="middle">
+                <text x="530" y="106" fill={t.text} fontSize="11" fontWeight="bold" textAnchor="middle">
                   Condenser
                 </text>
-                <text x="530" y="123" fill="#64748b" fontSize="9" textAnchor="middle">
-                  Unit 3 (Cooling)
+                <text x="530" y="118" fill="#64748b" fontSize="9" textAnchor="middle">
+                  Unit 3 • CW {condCwTemp} °C
                 </text>
                 {/* Shell and tube coil lines */}
-                <path d="M 490 135 Q 530 145 570 135" fill="none" stroke="#64748b" strokeWidth="1.5" />
-                <path d="M 490 142 Q 530 152 570 142" fill="none" stroke="#64748b" strokeWidth="1.5" />
+                <path d="M 490 132 Q 530 142 570 132" fill="none" stroke="#64748b" strokeWidth="1.5" />
+                <path d="M 490 139 Q 530 149 570 139" fill="none" stroke="#64748b" strokeWidth="1.5" />
 
-                <rect x="485" y="150" width="90" height="18" rx="4" fill={t.badgeBg} />
-                <text x="530" y="163" fill={t.badgeText} fontSize="10" fontWeight="bold" textAnchor="middle">
+                <rect x="485" y="152" width="90" height="18" rx="4" fill={t.badgeBg} />
+                <text x="530" y="165" fill={t.badgeText} fontSize="10" fontWeight="bold" textAnchor="middle">
                   SHAP: {t.pct.toFixed(1)}%
                 </text>
               </g>

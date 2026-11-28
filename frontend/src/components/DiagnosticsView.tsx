@@ -32,14 +32,28 @@ interface DiagnosticsViewProps {
 export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ currentFrame }) => {
   const [explainData, setExplainData] = useState<ExplainabilityResponse | null>(null);
   const [isLoadingExplain, setIsLoadingExplain] = useState(false);
+  const [isMobileView, setIsMobileView] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    const handleResize = () => setIsMobileView(window.innerWidth < 640);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, []);
 
   const runId = currentFrame?.run_id ?? 'LIVE_STREAM';
   const currentStep = currentFrame?.step ?? 0;
   const top3 = currentFrame?.top_3_faults ?? [];
   const prescriptive = currentFrame?.prescriptive_actions;
+  const streamDrivers = currentFrame?.top_drivers;
 
-  // Fetch explainability strictly when (runId, currentStep) primitive keys change
+  // Use WebSocket TreeSHAP drivers directly to eliminate redundant 1Hz HTTP polling;
+  // fall back to /explain endpoint only if a legacy frame omits top_drivers.
   useEffect(() => {
+    if (streamDrivers && streamDrivers.length > 0) {
+      return;
+    }
     let cancelled = false;
     async function loadExplain() {
       if (!currentFrame) return;
@@ -58,34 +72,35 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
     return () => {
       cancelled = true;
     };
-  }, [runId, currentStep]);
+  }, [runId, currentStep, streamDrivers]);
 
   // Format SHAP drivers for horizontal waterfall / contribution bar chart with useMemo
   const shapDrivers = useMemo(() => {
-    return (explainData?.top_drivers ?? []).map((d) => ({
+    const rawDrivers = streamDrivers && streamDrivers.length > 0 ? streamDrivers : (explainData?.top_drivers ?? []);
+    return rawDrivers.map((d) => ({
       feature: d.display_name || d.feature,
       value: parseFloat(d.shap_value.toFixed(4)),
       direction: d.direction,
     }));
-  }, [explainData]);
+  }, [streamDrivers, explainData]);
 
   return (
     <div className="space-y-4">
       {/* Top Grid: Top-3 21-Class Fault Diagnosis & Advisory Prescriptive Actions */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Panel A: 21-Class Top-3 Fault Isolation */}
-        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-5 shadow-xl">
-          <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
-            <div>
+        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-3.5 sm:p-5 shadow-xl min-w-0">
+          <div className="mb-3 flex flex-wrap items-start sm:items-center justify-between gap-2 border-b border-slate-800 pb-2">
+            <div className="min-w-0">
               <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                <BarChart2 className="h-4 w-4 text-blue-400" />
+                <BarChart2 className="h-4 w-4 shrink-0 text-blue-400" />
                 <span>21-Class Fault Isolation (Top-3 Diagnosis)</span>
               </h3>
               <p className="text-[11px] text-slate-400">
                 Pillar 1 Softmax Classifier mapping 52-variable disturbance physics into exact Downs & Vogel root cause.
               </p>
             </div>
-            <span className="rounded bg-blue-950 px-2 py-0.5 text-xs font-mono font-bold text-blue-300">
+            <span className="shrink-0 whitespace-nowrap rounded bg-blue-950 px-2 py-0.5 text-xs font-mono font-bold text-blue-300">
               Rank 1: Fault #{currentFrame?.top_fault_id ?? 0}
             </span>
           </div>
@@ -103,10 +118,10 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
                       : 'border-slate-800 bg-slate-900/60'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <div className="flex items-center space-x-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center space-x-2 min-w-0">
                       <span
-                        className={`flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold ${
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
                           idx === 0
                             ? 'bg-blue-600 text-white'
                             : 'bg-slate-800 text-slate-400'
@@ -114,11 +129,11 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
                       >
                         #{idx + 1}
                       </span>
-                      <span className="font-semibold text-slate-200">
+                      <span className="font-semibold text-slate-200 truncate sm:whitespace-normal">
                         Fault {f.fault_id}: {fullName}
                       </span>
                     </div>
-                    <span className="font-mono font-bold text-slate-100">{pct}%</span>
+                    <span className="shrink-0 font-mono font-bold text-slate-100">{pct}%</span>
                   </div>
 
                   {/* Progress bar */}
@@ -141,11 +156,11 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
         </div>
 
         {/* Panel B: Human-in-the-Loop Prescriptive Action Card */}
-        <div className="rounded-xl border border-amber-500/30 bg-[#0c1427] p-5 shadow-xl">
-          <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
-            <div>
+        <div className="rounded-xl border border-amber-500/30 bg-[#0c1427] p-3.5 sm:p-5 shadow-xl min-w-0">
+          <div className="mb-3 flex flex-wrap items-start sm:items-center justify-between gap-2 border-b border-slate-800 pb-2">
+            <div className="min-w-0">
               <div className="flex items-center space-x-2">
-                <ShieldAlert className="h-4 w-4 text-amber-400" />
+                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
                 <h3 className="text-sm font-bold text-amber-300">
                   Prescriptive Action Recommendation
                 </h3>
@@ -154,15 +169,15 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
                 Rule-based guidance synthesized from TreeSHAP drivers and physical unit boundaries.
               </p>
             </div>
-            <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-500/30">
+            <span className="shrink-0 whitespace-nowrap rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-300 border border-amber-500/30">
               ADVISORY ONLY
             </span>
           </div>
 
           <div className="space-y-3 text-xs">
             {/* Title & Unit */}
-            <div className="flex items-center justify-between rounded-lg bg-slate-900/90 p-2.5">
-              <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg bg-slate-900/90 p-2.5">
+              <div className="min-w-0">
                 <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
                   Action Title
                 </span>
@@ -170,7 +185,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
                   {prescriptive?.action_title ?? prescriptive?.diagnosed_fault ?? 'Nominal Plant Operating State'}
                 </span>
               </div>
-              <div className="text-right">
+              <div className="sm:text-right shrink-0">
                 <span className="text-[10px] uppercase tracking-wider text-slate-400 block">
                   Primary Target Unit
                 </span>
@@ -187,7 +202,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
                   <Sliders className="h-3.5 w-3.5 text-blue-400" />
                   Target Valve Adjustments:
                 </span>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {Object.entries(prescriptive.recommended_setpoints).map(([tag, adj]) => (
                     <div
                       key={tag}
@@ -227,18 +242,18 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
       </div>
 
       {/* Middle Section: Real-Time TreeSHAP Waterfall Chart */}
-      <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-5 shadow-xl">
-        <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2">
-          <div>
+      <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-3.5 sm:p-5 shadow-xl min-w-0">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+          <div className="min-w-0">
             <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-              <Layers className="h-4 w-4 text-purple-400" />
+              <Layers className="h-4 w-4 shrink-0 text-purple-400" />
               <span>Real-Time TreeSHAP Feature Attributions</span>
             </h3>
             <p className="text-[11px] text-slate-400">
               Exact Shapley values computed via TreeExplainer from XGBoost binary detector at sample t={currentStep}.
             </p>
           </div>
-          <div className="flex items-center space-x-3 text-xs">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs shrink-0">
             <span className="flex items-center gap-1 text-rose-400 font-mono">
               <span className="h-2 w-2 rounded-full bg-rose-500" />
               +Δ Promotes Fault
@@ -256,7 +271,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
             <BarChart
               data={shapDrivers}
               layout="vertical"
-              margin={{ top: 5, right: 30, left: 160, bottom: 5 }}
+              margin={{ top: 5, right: isMobileView ? 12 : 24, left: isMobileView ? 2 : 12, bottom: 5 }}
             >
               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
               <XAxis type="number" stroke="#64748b" tick={{ fontSize: 10 }} />
@@ -264,8 +279,11 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = React.memo(({ cur
                 type="category"
                 dataKey="feature"
                 stroke="#cbd5e1"
-                tick={{ fontSize: 10 }}
-                width={150}
+                tick={{ fontSize: isMobileView ? 9 : 10 }}
+                width={isMobileView ? 112 : 185}
+                tickFormatter={(val: string) =>
+                  isMobileView && val.length > 17 ? `${val.slice(0, 16)}…` : val
+                }
               />
               <Tooltip
                 contentStyle={{

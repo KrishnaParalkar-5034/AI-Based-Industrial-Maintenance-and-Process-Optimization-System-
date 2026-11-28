@@ -4,25 +4,30 @@ Exposes real-time WebSocket telemetry, REST endpoints, TreeSHAP explainability,
 ISA-18.2 alarm management, shift-handover reporting, and Prometheus /metrics.
 """
 import asyncio
+from contextlib import asynccontextmanager
 import csv
 from datetime import datetime, timezone
 import io
 import json
 import os
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 import numpy as np
 import pandas as pd
 from sqlalchemy import desc, func
 from sqlalchemy.orm import Session
 
-from ml.config import SENSOR_LABELS, SENSOR_TO_UNIT, TEP_FAULT_DEFINITIONS, TEP_SENSORS, REVERSE_SENSOR_LABELS
+from ml.alarms import ISA18AlarmManager
+from ml.config import SENSOR_LABELS, SENSOR_TO_UNIT, TEP_FAULT_DEFINITIONS, TEP_SENSORS, TEP_SENSOR_NAMES, REVERSE_SENSOR_LABELS
 from ml.data_pipeline import compute_causal_features
 from ml.explainability import compute_exact_shap_attributions, generate_prescriptive_actions
+from ml.models import score_frame_realtime
 
 from .db import Alarm, AuditLog, TelemetryEvent, get_db, init_db
 from .engine import engine_instance, MODELS_DIR
@@ -41,10 +46,70 @@ from .schemas import (
 # Initialize database tables on startup
 init_db()
 
+# Active WebSocket connections registry & single shared ticker state
+active_connections: List[WebSocket] = []
+_ticker_task: Optional[asyncio.Task] = None
+_app_lifespan_active: bool = False
+
+
+async def _background_step_ticker():
+    """
+    Single background producer advancing the telemetry clock at playback_speed.
+    Decoupled from individual WebSocket connections so N connected clients
+    cannot accelerate playback or trigger N redundant inference passes.
+    """
+    try:
+        while True:
+            if engine_instance.is_playing and engine_instance.adapter:
+                total = engine_instance.adapter.get_total_steps()
+                if total > 0:
+                    if engine_instance.current_step < total - 1:
+                        engine_instance.current_step += 1
+                    else:
+                        engine_instance.current_step = 0
+                try:
+                    engine_instance.process_step(engine_instance.current_step, is_step_advance=True)
+                except Exception as e:
+                    print(f"[ticker] Error processing step {engine_instance.current_step}: {e}")
+                delay = max(0.1, 1.0 / max(0.1, engine_instance.playback_speed))
+            else:
+                delay = 0.2
+            await asyncio.sleep(delay)
+    except asyncio.CancelledError:
+        return
+
+
+def _ensure_ticker_running():
+    """Ensure exactly one ticker task is running on the active event loop."""
+    global _ticker_task
+    loop = asyncio.get_running_loop()
+    if _ticker_task is None or _ticker_task.done() or _ticker_task.get_loop() is not loop:
+        _ticker_task = asyncio.create_task(_background_step_ticker())
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    global _app_lifespan_active, _ticker_task
+    _app_lifespan_active = True
+    _ensure_ticker_running()
+    try:
+        yield
+    finally:
+        _app_lifespan_active = False
+        if _ticker_task is not None and not _ticker_task.done():
+            _ticker_task.cancel()
+            try:
+                await _ticker_task
+            except asyncio.CancelledError:
+                pass
+            _ticker_task = None
+
+
 app = FastAPI(
     title="AI-Based Industrial Maintenance & Process Optimization API",
     description="Decoupled backend service providing high-frequency process telemetry, 21-class fault diagnostics, and ISA-18.2 alarm management for Tennessee Eastman Process.",
-    version="2.0.0"
+    version="2.0.0",
+    lifespan=_lifespan,
 )
 
 # Enable CORS for React/Vite development and production origins
@@ -56,8 +121,38 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Active WebSocket connections registry
-active_connections: List[WebSocket] = []
+# Deployment Expiry Guardrail (72-hour auto-kill demo window)
+APP_EXPIRES_AT_STR = os.environ.get("APP_EXPIRES_AT", "").strip()
+APP_EXPIRES_AT: Optional[datetime] = None
+if APP_EXPIRES_AT_STR:
+    try:
+        clean_str = APP_EXPIRES_AT_STR.replace("Z", "+00:00")
+        APP_EXPIRES_AT = datetime.fromisoformat(clean_str)
+        if APP_EXPIRES_AT.tzinfo is None:
+            APP_EXPIRES_AT = APP_EXPIRES_AT.replace(tzinfo=timezone.utc)
+        print(f"[SECURITY] APP_EXPIRES_AT active: {APP_EXPIRES_AT.isoformat()}")
+    except Exception as e:
+        print(f"[WARNING] Could not parse APP_EXPIRES_AT='{APP_EXPIRES_AT_STR}': {e}")
+
+
+@app.middleware("http")
+async def check_deployment_expiry_middleware(request, call_next):
+    if APP_EXPIRES_AT is not None:
+        path = request.url.path
+        if path not in ("/health", "/health/"):
+            now_utc = datetime.now(timezone.utc)
+            if now_utc >= APP_EXPIRES_AT:
+                return Response(
+                    content=json.dumps({
+                        "detail": "Deployment demo window expired",
+                        "status": 503,
+                        "expires_at": APP_EXPIRES_AT_STR,
+                        "current_time_utc": now_utc.isoformat()
+                    }),
+                    status_code=503,
+                    media_type="application/json"
+                )
+    return await call_next(request)
 
 
 # ==============================================================================
@@ -66,7 +161,7 @@ active_connections: List[WebSocket] = []
 
 @app.get("/health")
 def health_check(db: Session = Depends(get_db)):
-    """Check service health, database connection, and model loading status."""
+    """Check service health, database connection, model loading status, and deployment expiry window."""
     db_ok = False
     try:
         db.execute(func.now())
@@ -75,13 +170,18 @@ def health_check(db: Session = Depends(get_db)):
         db_ok = False
 
     models_loaded = engine_instance.bundle is not None
+    now_utc = datetime.now(timezone.utc)
+    is_expired = (APP_EXPIRES_AT is not None) and (now_utc >= APP_EXPIRES_AT)
+    status_str = "expired" if is_expired else ("healthy" if (db_ok and models_loaded) else "degraded")
     return {
-        "status": "healthy" if (db_ok and models_loaded) else "degraded",
+        "status": status_str,
         "database_connected": db_ok,
         "models_loaded": models_loaded,
         "current_run": engine_instance.adapter.get_current_run_id() if engine_instance.adapter else None,
         "advisory_mode": True,
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "expires_at": APP_EXPIRES_AT_STR or None,
+        "is_expired": is_expired,
+        "timestamp": now_utc.isoformat()
     }
 
 
@@ -90,7 +190,7 @@ def prometheus_metrics(db: Session = Depends(get_db)):
     """Expose Prometheus-formatted operational and model monitoring metrics."""
     active_alarms = db.query(Alarm).filter(Alarm.status == "ACTIVE").count()
     crit_alarms = db.query(Alarm).filter(Alarm.status == "ACTIVE", Alarm.severity == "CRITICAL").count()
-    total_events = db.query(TelemetryEventCount := func.count(Alarm.id)).scalar() or 0
+    total_telemetry_events = db.query(func.count(TelemetryEvent.id)).scalar() or 0
 
     lines = [
         "# HELP tep_active_ws_clients Number of connected telemetry WebSocket clients.",
@@ -102,6 +202,9 @@ def prometheus_metrics(db: Session = Depends(get_db)):
         "# HELP tep_critical_alarms_total Total critical alarms active.",
         "# TYPE tep_critical_alarms_total gauge",
         f"tep_critical_alarms_total {crit_alarms}",
+        "# HELP tep_telemetry_events_total Total persisted telemetry snapshots.",
+        "# TYPE tep_telemetry_events_total counter",
+        f"tep_telemetry_events_total {total_telemetry_events}",
         "# HELP tep_playback_playing Current telemetry playback state.",
         "# TYPE tep_playback_playing gauge",
         f"tep_playback_playing {1 if engine_instance.is_playing else 0}",
@@ -204,15 +307,35 @@ def control_stream(req: StreamControlRequest, db: Session = Depends(get_db)):
         audit_details["switched_adapter"] = target
         audit_details["description"] = mode_desc
     elif action == "update_hysteresis":
-        if req.warn_enter: engine_instance.alarm_mgr.warn_enter = req.warn_enter
-        if req.warn_clear: engine_instance.alarm_mgr.warn_clear = req.warn_clear
-        if req.crit_enter: engine_instance.alarm_mgr.crit_enter = req.crit_enter
-        if req.crit_clear: engine_instance.alarm_mgr.crit_clear = req.crit_clear
+        new_we = float(req.warn_enter) if req.warn_enter is not None else engine_instance.alarm_mgr.warn_enter
+        new_wc = float(req.warn_clear) if req.warn_clear is not None else engine_instance.alarm_mgr.warn_clear
+        new_ce = float(req.crit_enter) if req.crit_enter is not None else engine_instance.alarm_mgr.crit_enter
+        new_cc = float(req.crit_clear) if req.crit_clear is not None else engine_instance.alarm_mgr.crit_clear
+
+        if not (
+            0.05 <= new_wc < new_we <= 0.95
+            and 0.05 <= new_cc < new_ce <= 1.0
+            and new_we <= new_ce
+            and new_wc <= new_cc
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Invalid ISA-18.2 hysteresis ordering (warn_clear={new_wc}, warn_enter={new_we}, "
+                    f"crit_clear={new_cc}, crit_enter={new_ce}). Must satisfy: "
+                    "warn_clear < warn_enter <= crit_enter, crit_clear < crit_enter, and warn_clear <= crit_clear."
+                ),
+            )
+
+        engine_instance.alarm_mgr.warn_enter = new_we
+        engine_instance.alarm_mgr.warn_clear = new_wc
+        engine_instance.alarm_mgr.crit_enter = new_ce
+        engine_instance.alarm_mgr.crit_clear = new_cc
         audit_details["thresholds"] = {
-            "warn_enter": engine_instance.alarm_mgr.warn_enter,
-            "warn_clear": engine_instance.alarm_mgr.warn_clear,
-            "crit_enter": engine_instance.alarm_mgr.crit_enter,
-            "crit_clear": engine_instance.alarm_mgr.crit_clear,
+            "warn_enter": new_we,
+            "warn_clear": new_wc,
+            "crit_enter": new_ce,
+            "crit_clear": new_cc,
         }
     else:
         raise HTTPException(status_code=400, detail=f"Unknown control action: {action}")
@@ -241,8 +364,18 @@ async def websocket_telemetry_stream(websocket: WebSocket):
     Pushes comprehensive TelemetryFrame JSON payloads with 52 sensor values,
     deviations, signal quality, risk, ISA-18.2 regimes, and 21-class diagnostics.
     """
+    if APP_EXPIRES_AT is not None and datetime.now(timezone.utc) >= APP_EXPIRES_AT:
+        await websocket.accept()
+        try:
+            await websocket.send_json({"error": "Deployment demo window expired", "status": 503})
+        except Exception:
+            pass
+        await websocket.close(code=1008, reason="Deployment demo window expired")
+        return
+
     await websocket.accept()
     active_connections.append(websocket)
+    _ensure_ticker_running()
     print(f"[ws] Client connected. Total active clients: {len(active_connections)}")
 
     last_sent_key = None
@@ -250,16 +383,6 @@ async def websocket_telemetry_stream(websocket: WebSocket):
 
     try:
         while True:
-            is_advance = False
-            # Advance step if currently playing
-            if engine_instance.is_playing and engine_instance.adapter:
-                total = engine_instance.adapter.get_total_steps()
-                if engine_instance.current_step < total - 1:
-                    engine_instance.current_step += 1
-                    is_advance = True
-                else:
-                    engine_instance.is_playing = False # Pause at end of run
-
             current_key = (
                 engine_instance.adapter.get_current_run_id() if engine_instance.adapter else "",
                 isinstance(engine_instance.adapter, LiveSimulatorAdapter),
@@ -277,27 +400,32 @@ async def websocket_telemetry_stream(websocket: WebSocket):
 
             if state_changed or is_keepalive:
                 try:
-                    frame_data = engine_instance.process_step(engine_instance.current_step, is_step_advance=is_advance)
+                    # Subscribers read the shared cached/latest step without advancing the global clock
+                    frame_data = engine_instance.process_step(engine_instance.current_step, is_step_advance=False)
                     await websocket.send_text(json.dumps(frame_data))
                     last_sent_key = current_key
                     last_keepalive = now
                 except Exception as e:
-                    print(f"[ws] Error processing step {engine_instance.current_step}: {e}")
+                    print(f"[ws] Error broadcasting step {engine_instance.current_step}: {e}")
 
-            # Sleep interval: when playing, scaled by speed; when paused, lightweight sleep
-            if engine_instance.is_playing:
-                delay = max(0.1, 1.0 / max(0.1, engine_instance.playback_speed))
-            else:
-                delay = 0.2
-            await asyncio.sleep(delay)
+            await asyncio.sleep(0.15)
 
     except WebSocketDisconnect:
-        active_connections.remove(websocket)
-        print(f"[ws] Client disconnected. Remaining: {len(active_connections)}")
+        print(f"[ws] Client disconnected. Remaining: {max(0, len(active_connections) - 1)}")
     except Exception as exc:
+        print(f"[ws] WebSocket error: {exc}")
+    finally:
         if websocket in active_connections:
             active_connections.remove(websocket)
-        print(f"[ws] WebSocket error: {exc}")
+        # Clean up background ticker when running under stateless TestClient loops without lifespan
+        global _ticker_task
+        if not active_connections and not _app_lifespan_active and _ticker_task is not None and not _ticker_task.done():
+            _ticker_task.cancel()
+            try:
+                await _ticker_task
+            except asyncio.CancelledError:
+                pass
+            _ticker_task = None
 
 
 # ==============================================================================
@@ -308,26 +436,59 @@ async def websocket_telemetry_stream(websocket: WebSocket):
 def get_explainability(run_id: str, step: int):
     """
     Return exact TreeSHAP waterfall feature contributions and unit attributions
-    for specified run and sample step.
+    for specified run and sample step, aligned with active ensemble mode and hysteresis bounds.
     """
     if not engine_instance.bundle:
         raise HTTPException(status_code=503, detail="Models uninitialized.")
 
     adapter = engine_instance.adapter
-    # Temporarily fetch row
-    curr_row, _, _ = adapter.get_step_data(step)
-    feat_cols = engine_instance.bundle["features"]
-    X_scaled = engine_instance.bundle["scaler"].transform(curr_row[feat_cols].values.reshape(1, -1).astype(float))
+    active_run = adapter.get_current_run_id() if adapter else ""
 
+    # Honor requested {run_id} against replay dataset when different from active stream without mutating playback
+    if (
+        run_id != active_run
+        and hasattr(adapter, "test_df")
+        and adapter.test_df is not None
+        and run_id in adapter.get_available_runs()
+    ):
+        sub = adapter.test_df[adapter.test_df["run_id"] == run_id].sort_values("sample").reset_index(drop=True)
+        has_features = "A Feed Flow_m10" in sub.columns or "xmeas_1_m10" in sub.columns
+        if not has_features:
+            sensor_cols = [c for c in TEP_SENSOR_NAMES if c in sub.columns]
+            if sensor_cols:
+                sub = compute_causal_features(sub, sensor_cols)
+        safe_step = step % len(sub) if len(sub) > 0 else 0
+        start_idx = max(0, safe_step - 49)
+        window_df = sub.iloc[start_idx:safe_step + 1].copy()
+        curr_row = window_df.iloc[-1]
+    else:
+        curr_row, window_df, _ = adapter.get_step_data(step)
+        window_df = window_df.copy()
+
+    feat_cols = engine_instance.bundle["features"]
+    for col in feat_cols:
+        if col not in window_df.columns:
+            window_df[col] = 0.0
+    if "run_id" not in window_df.columns:
+        window_df["run_id"] = run_id
+
+    X_scaled = engine_instance.bundle["scaler"].transform(curr_row[feat_cols].values.reshape(1, -1).astype(float))
     shap_res = compute_exact_shap_attributions(engine_instance.bundle["xgb_binary"], feat_cols, X_scaled[0], top_k=10)
 
-    # Multi-class diagnosis and calibrated risk regime for sample step
-    cal_xgb = engine_instance.bundle.get("xgb_calibrated", engine_instance.bundle["xgb_binary"])
-    risk_p = float(cal_xgb.predict_proba(X_scaled)[0, 1])
-    step_regime = "CRITICAL" if risk_p >= 0.85 else ("WARNING" if risk_p >= 0.70 else "NORMAL")
+    scored = score_frame_realtime(
+        engine_instance.bundle,
+        engine_instance.autoencoder,
+        window_df,
+        lstm_fcn=engine_instance.lstm_fcn,
+        mode=engine_instance.model_mode,
+    )
+    risk_p = float(scored["risk"][-1])
+    warn_th = engine_instance.alarm_mgr.warn_enter
+    crit_th = engine_instance.alarm_mgr.crit_enter
+    step_regime = "CRITICAL" if risk_p >= crit_th else ("WARNING" if risk_p >= warn_th else "NORMAL")
 
-    multi_probs = engine_instance.bundle["xgb_multi"].predict_proba(X_scaled)[0]
-    if step_regime != "NORMAL":
+    multi_probs = scored["multi_probs"][-1]
+    if step_regime != "NORMAL" or risk_p >= 0.50:
         non_zero_probs = multi_probs[1:]
         top_fault = int(np.argmax(non_zero_probs)) + 1
     else:
@@ -454,7 +615,7 @@ def generate_shift_handover_report(format: str = Query("html", pattern="^(html|j
     """
     total_alarms = db.query(Alarm).count()
     active_alarms = db.query(Alarm).filter(Alarm.status == "ACTIVE").all()
-    resolved_alarms = db.query(Alarm).filter(Alarm.status.in_(["RESOLVED", "FALSE_ALARM"])).all()
+    resolved_alarms = db.query(Alarm).filter(Alarm.status.in_(["ACKNOWLEDGED", "RESOLVED", "FALSE_ALARM"])).order_by(desc(Alarm.id)).limit(15).all()
     audit_events = db.query(AuditLog).order_by(desc(AuditLog.id)).limit(20).all()
 
     report_data = {
@@ -464,7 +625,19 @@ def generate_shift_handover_report(format: str = Query("html", pattern="^(html|j
         "active_alarms_count": len(active_alarms),
         "resolved_alarms_count": len(resolved_alarms),
         "active_alarms": [{"id": a.id, "severity": a.severity, "unit": a.top_unit, "fault": a.fault_diagnosis, "status": a.status} for a in active_alarms],
-        "audit_logs": [{"id": l.id, "time": l.timestamp.strftime("%H:%M:%S"), "action": l.action, "user": l.user} for l in audit_events]
+        "recent_resolved_alarms": [
+            {
+                "id": a.id,
+                "severity": a.severity,
+                "unit": a.top_unit,
+                "fault": a.fault_diagnosis,
+                "status": a.status,
+                "acknowledged_by": a.acknowledged_by or "System",
+                "operator_note": a.operator_note or "—",
+            }
+            for a in resolved_alarms
+        ],
+        "audit_logs": [{"id": l.id, "time": l.timestamp.strftime("%H:%M:%S UTC"), "action": l.action, "user": l.user} for l in audit_events]
     }
 
     if format == "json":
@@ -475,6 +648,11 @@ def generate_shift_handover_report(format: str = Query("html", pattern="^(html|j
         f"<tr><td>#{a['id']}</td><td><span class='badge {a['severity']}'>{a['severity']}</span></td><td>{a['unit']}</td><td>{a['fault']}</td><td>{a['status']}</td></tr>"
         for a in report_data["active_alarms"]
     ]) or "<tr><td colspan='5' style='text-align:center;'>No Active Alarms at Shift Handover</td></tr>"
+
+    resolved_rows = "".join([
+        f"<tr><td>#{a['id']}</td><td><span class='badge {a['severity']}'>{a['severity']}</span></td><td>{a['unit']}</td><td>{a['fault']}</td><td>{a['status']}</td><td>{a['acknowledged_by']}</td><td>{a['operator_note']}</td></tr>"
+        for a in report_data["recent_resolved_alarms"]
+    ]) or "<tr><td colspan='7' style='text-align:center;'>No Recent Acknowledged / Resolved Alarms</td></tr>"
 
     html = f"""<!DOCTYPE html>
 <html>
@@ -502,7 +680,7 @@ def generate_shift_handover_report(format: str = Query("html", pattern="^(html|j
     <div class="header">
         <div>
             <h1>🏭 Tennessee Eastman Process Handover</h1>
-            <p style="color: #64748b; font-size: 13px;">AI Predictive Maintenance Advisory Console</p>
+            <p style="color: #64748b; font-size: 13px;">AI Predictive Maintenance Advisory Console (Total Logged: {total_alarms})</p>
         </div>
         <div style="text-align: right; color: #94a3b8; font-size: 13px;">
             <p><strong>Generated:</strong> {report_data['generated_at']}</p>
@@ -511,7 +689,7 @@ def generate_shift_handover_report(format: str = Query("html", pattern="^(html|j
     </div>
     <div class="card">
         <h3>Shift Operational Health Summary</h3>
-        <p>Active Unresolved Alarms: <strong>{report_data['active_alarms_count']}</strong> &nbsp;|&nbsp; Resolved / Addressed: <strong>{report_data['resolved_alarms_count']}</strong></p>
+        <p>Active Unresolved Alarms: <strong>{report_data['active_alarms_count']}</strong> &nbsp;|&nbsp; Acknowledged / Resolved: <strong>{report_data['resolved_alarms_count']}</strong></p>
     </div>
     <div class="card">
         <h3>Active Alarms Pending Next Shift</h3>
@@ -520,6 +698,15 @@ def generate_shift_handover_report(format: str = Query("html", pattern="^(html|j
                 <tr><th>ID</th><th>Severity</th><th>Primary Unit</th><th>Diagnosed Fault</th><th>Status</th></tr>
             </thead>
             <tbody>{alarm_rows}</tbody>
+        </table>
+    </div>
+    <div class="card">
+        <h3>Recent Acknowledged & Resolved Shift Alarms</h3>
+        <table>
+            <thead>
+                <tr><th>ID</th><th>Severity</th><th>Unit</th><th>Diagnosed Fault</th><th>Status</th><th>Operator</th><th>Handover Note</th></tr>
+            </thead>
+            <tbody>{resolved_rows}</tbody>
         </table>
     </div>
     <div class="card">
@@ -568,13 +755,11 @@ async def analyze_csv(file: UploadFile = File(...), db: Session = Depends(get_db
     normal_mean = engine_instance.bundle["normal_mean"]
     feat_cols = engine_instance.bundle["features"]
     scaler = engine_instance.bundle["scaler"]
-    cal_xgb = engine_instance.bundle.get("xgb_calibrated", engine_instance.bundle["xgb_binary"])
-    xgb_multi = engine_instance.bundle["xgb_multi"]
 
-    # Fill any missing sensors with normal baseline mean
-    for s in sensors:
-        if s not in df.columns:
-            df[s] = float(normal_mean.get(s, 50.0))
+    # Fill any missing sensors with normal baseline mean and warn caller explicitly
+    missing_sensors = [s for s in sensors if s not in df.columns]
+    for s in missing_sensors:
+        df[s] = float(normal_mean.get(s, 50.0))
 
     if "run_id" not in df.columns:
         df["run_id"] = "BATCH_UPLOAD"
@@ -594,36 +779,58 @@ async def analyze_csv(file: UploadFile = File(...), db: Session = Depends(get_db
 
     X_scaled = scaler.transform(feat_df[feat_cols].values.astype(np.float32))
 
-    # Binary calibrated risk & 21-class diagnosis
-    probs_xgb = cal_xgb.predict_proba(X_scaled)[:, 1]
-    multi_probs = xgb_multi.predict_proba(X_scaled)
-    top_faults = np.argmax(multi_probs, axis=1)
-    top_confs = np.max(multi_probs, axis=1)
+    # Score full 3-pillar Stacked Ensemble (aligned with active engine mode) + sequential ISA-18.2 hysteresis
+    scored = score_frame_realtime(
+        engine_instance.bundle,
+        engine_instance.autoencoder,
+        feat_df,
+        lstm_fcn=engine_instance.lstm_fcn,
+        mode=engine_instance.model_mode,
+    )
+    probs = scored["risk"]
+    multi_probs = scored["multi_probs"]
+    non_zero_probs = multi_probs[:, 1:]
+    top_non_zero_faults = np.argmax(non_zero_probs, axis=1) + 1
+    top_non_zero_confs = np.max(non_zero_probs, axis=1)
+    top_all_faults = np.argmax(multi_probs, axis=1)
+    top_all_confs = np.max(multi_probs, axis=1)
 
-    peak_risk = float(round(float(np.max(probs_xgb)), 4))
-    mean_risk = float(round(float(np.mean(probs_xgb)), 4))
-    alarms_count = int(np.sum(probs_xgb >= 0.70))
+    batch_alarm_mgr = ISA18AlarmManager(
+        warn_enter=engine_instance.alarm_mgr.warn_enter,
+        warn_clear=engine_instance.alarm_mgr.warn_clear,
+        crit_enter=engine_instance.alarm_mgr.crit_enter,
+        crit_clear=engine_instance.alarm_mgr.crit_clear,
+    )
+    smoothed_series = pd.Series(probs).rolling(5, min_periods=1).mean().values
+    row_regimes: List[str] = []
+    for idx_r, r_val in enumerate(smoothed_series):
+        ev = batch_alarm_mgr.evaluate_step(float(r_val), int(df["sample"].iloc[idx_r]))
+        row_regimes.append(ev["regime"])
 
-    if peak_risk >= 0.85:
+    peak_risk = float(round(float(np.max(smoothed_series)), 4))
+    mean_risk = float(round(float(np.mean(smoothed_series)), 4))
+    alarms_count = int(sum(1 for r in row_regimes if r in ("WARNING", "CRITICAL")))
+
+    if "CRITICAL" in row_regimes or peak_risk >= batch_alarm_mgr.crit_enter:
         overall_regime = "CRITICAL"
-    elif peak_risk >= 0.70:
+    elif "WARNING" in row_regimes or peak_risk >= batch_alarm_mgr.warn_enter:
         overall_regime = "WARNING"
     else:
         overall_regime = "NORMAL"
 
-    # Identify dominant fault
-    abnormal_mask = probs_xgb >= 0.50
+    # Identify dominant fault (never report Fault 0: Normal when abnormal/warning excursions occurred)
+    abnormal_mask = (smoothed_series >= 0.50) | np.array([r != "NORMAL" for r in row_regimes])
     if np.any(abnormal_mask):
-        dominant_fault_id = int(np.argmax(np.bincount(top_faults[abnormal_mask])))
-        dominant_conf = float(round(float(np.mean(top_confs[abnormal_mask])), 3))
+        dominant_fault_id = int(np.argmax(np.bincount(top_non_zero_faults[abnormal_mask])))
+        dominant_conf = float(round(float(np.mean(top_non_zero_confs[abnormal_mask])), 3))
     else:
-        dominant_fault_id = int(np.argmax(np.bincount(top_faults)))
-        dominant_conf = float(round(float(np.mean(top_confs)), 3))
+        dominant_fault_id = 0
+        dominant_conf = float(round(float(max(1.0 - mean_risk, np.mean(multi_probs[:, 0]))), 3))
 
     dominant_fault_name = TEP_FAULT_DEFINITIONS.get(dominant_fault_id, {}).get("name", f"Fault {dominant_fault_id}")
 
     # TreeSHAP on peak risk row to find primary contributing unit
-    peak_idx = int(np.argmax(probs_xgb))
+    peak_idx = int(np.argmax(smoothed_series))
     shap_res = compute_exact_shap_attributions(
         engine_instance.bundle["xgb_binary"],
         feat_cols,
@@ -636,19 +843,26 @@ async def analyze_csv(file: UploadFile = File(...), db: Session = Depends(get_db
     step_stride = max(1, len(df) // 300)
     time_series = []
     for i in range(0, len(df), step_stride):
-        r_score = float(round(float(probs_xgb[i]), 4))
-        r_regime = "CRITICAL" if r_score >= 0.85 else ("WARNING" if r_score >= 0.70 else "NORMAL")
+        r_score = float(round(float(smoothed_series[i]), 4))
+        r_regime = row_regimes[i]
+        row_fault_id = int(top_non_zero_faults[i]) if r_regime != "NORMAL" or r_score >= 0.50 else 0
+        row_fault_conf = float(round(float(top_non_zero_confs[i] if row_fault_id > 0 else max(1.0 - r_score, multi_probs[i, 0])), 3))
         time_series.append({
             "sample": int(df["sample"].iloc[i]),
             "risk_score": r_score,
             "regime": r_regime,
-            "top_fault_id": int(top_faults[i]),
-            "top_fault_name": TEP_FAULT_DEFINITIONS.get(int(top_faults[i]), {}).get("name", "Unknown"),
-            "confidence": float(round(float(top_confs[i]), 3))
+            "top_fault_id": row_fault_id,
+            "top_fault_name": TEP_FAULT_DEFINITIONS.get(row_fault_id, {}).get("name", "Unknown"),
+            "confidence": row_fault_conf
         })
 
+    warning_note = (
+        f"- **Schema Notice:** {len(missing_sensors)} missing sensor channel(s) imputed with nominal steady-state baseline means.\n"
+        if missing_sensors else ""
+    )
     summary_md = (
-        f"### Batch Process Telemetry Analysis Summary\n"
+        f"### Batch Process Telemetry Analysis Summary ({engine_instance.model_mode})\n"
+        f"{warning_note}"
         f"- **Rows Analyzed:** {len(df)} samples\n"
         f"- **Peak Risk Score:** `{peak_risk:.4f}` ({overall_regime})\n"
         f"- **Mean Process Risk:** `{mean_risk:.4f}`\n"
@@ -691,16 +905,32 @@ async def analyze_csv(file: UploadFile = File(...), db: Session = Depends(get_db
 @app.get("/api/v1/analyze/sample-csv")
 def download_sample_csv():
     """
-    Generate and download a valid 60-row TEP CSV dataset with realistic normal and fault dynamics
-    for immediate batch testing.
+    Generate and download a valid 60-row TEP CSV dataset containing both normal baseline
+    and post-onset Fault 1 dynamics for immediate batch testing.
     """
-    if engine_instance.bundle and "test" in engine_instance.bundle and not engine_instance.bundle["test"].empty:
-        test_df = engine_instance.bundle["test"]
-        f1_runs = test_df[test_df["run_id"].str.startswith("F01")]
-        sample_df = f1_runs.iloc[:60].copy() if not f1_runs.empty else test_df.iloc[:60].copy()
+    source_df = None
+    if engine_instance.bundle and "test" in engine_instance.bundle and engine_instance.bundle["test"] is not None and not engine_instance.bundle["test"].empty:
+        source_df = engine_instance.bundle["test"]
+    elif hasattr(engine_instance.adapter, "test_df") and engine_instance.adapter.test_df is not None and not engine_instance.adapter.test_df.empty:
+        source_df = engine_instance.adapter.test_df
+
+    if source_df is not None:
+        f1_runs = source_df[source_df["run_id"].astype(str).str.startswith(("F1_", "F01"))]
+        if not f1_runs.empty:
+            first_id = f1_runs["run_id"].iloc[0]
+            run_slice = f1_runs[f1_runs["run_id"] == first_id].sort_values("sample").reset_index(drop=True)
+            if "fault_flag" in run_slice.columns and (run_slice["fault_flag"] == 1).any():
+                onset_pos = int(np.argmax((run_slice["fault_flag"] == 1).values))
+                start_pos = max(0, min(onset_pos - 20, max(0, len(run_slice) - 60)))
+                sample_df = run_slice.iloc[start_pos:start_pos + 60].copy()
+            else:
+                sample_df = run_slice.iloc[:60].copy()
+        else:
+            sample_df = source_df.iloc[:60].copy()
     else:
         from ml.data_pipeline import generate_synthetic_tep_21
-        sample_df = generate_synthetic_tep_21(runs_per_fault=1, n_samples=60, onset=30)
+        syn_df = generate_synthetic_tep_21(runs_per_fault=1, n_samples=60, onset=20)
+        sample_df = syn_df[syn_df["fault_class"] == 1].iloc[:60].copy()
 
     # Keep only sample and sensor columns
     sensor_cols = [c for c in sample_df.columns if c in SENSOR_LABELS.values()]
@@ -757,7 +987,8 @@ def export_audit_logs_csv(db: Session = Depends(get_db)):
     writer = csv.writer(out)
     writer.writerow(["ID", "Timestamp (UTC)", "Action", "Operator User", "Details"])
     for r in records:
-        writer.writerow([r.id, r.timestamp.isoformat(), r.action, r.user, r.details])
+        ts_utc = r.timestamp.replace(tzinfo=timezone.utc) if r.timestamp.tzinfo is None else r.timestamp.astimezone(timezone.utc)
+        writer.writerow([r.id, ts_utc.isoformat(), r.action, r.user, r.details])
 
     return Response(
         content=out.getvalue(),
@@ -867,3 +1098,41 @@ def reset_demo_database(db: Session = Depends(get_db)):
     engine_instance.last_persisted_run_step = None
 
     return {"status": "success", "message": "Demo database successfully reset and historian cleared."}
+
+
+# ==============================================================================
+# STATIC FRONTEND SPA SERVING (Single-Container Production Mode)
+# ==============================================================================
+
+FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_spa_catchall(full_path: str):
+    """
+    Serve compiled React SPA assets with client-side routing fallback.
+    Registered strictly AFTER all /api, /ws, /health, /metrics routes.
+    """
+    candidate = (FRONTEND_DIST / full_path).resolve()
+    try:
+        candidate.relative_to(FRONTEND_DIST.resolve())
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+    except ValueError:
+        pass
+
+    index_file = FRONTEND_DIST / "index.html"
+    if index_file.is_file():
+        return FileResponse(index_file)
+
+    return HTMLResponse(
+        "<html><head><title>TEP SCADA Platform</title></head>"
+        "<body style='font-family: sans-serif; background: #0f172a; color: #f8fafc; padding: 40px;'>"
+        "<h2>🏭 TEP SCADA Platform Service Online</h2>"
+        "<p>FastAPI backend APIs and WebSocket streaming are fully operational.</p>"
+        "<p><em>Note: Frontend SPA dist bundle not detected at this mount path.</em></p>"
+        "</body></html>",
+        status_code=200
+    )

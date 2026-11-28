@@ -16,8 +16,18 @@ export function useTelemetrySocket() {
     function connect() {
       if (unmounted) return;
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws/telemetry`;
+      const customBase = import.meta.env.VITE_API_BASE_URL;
+      let wsUrl: string;
+      if (customBase) {
+        const wsProto = customBase.startsWith('https') ? 'wss:' : 'ws:';
+        const cleanHost = customBase.replace(/^https?:\/\//, '').replace(/\/$/, '');
+        wsUrl = `${wsProto}//${cleanHost}/ws/telemetry`;
+      } else if (import.meta.env.PROD) {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        wsUrl = `${protocol}//${window.location.host}/ws/telemetry`;
+      } else {
+        wsUrl = 'ws://127.0.0.1:8000/ws/telemetry';
+      }
 
       const ws = new WebSocket(wsUrl);
       socketRef.current = ws;
@@ -55,19 +65,26 @@ export function useTelemetrySocket() {
 
             const last = prev[prev.length - 1];
 
-            // 1. If run_id changed or user scrubbed backward, reset history cleanly
-            if (last.run_id !== frame.run_id || frame.step < last.step) {
+            // 1. If run_id changed, reset history cleanly.
+            //    If step decreased due to seamless STANDARD_DEMO_CYCLE loop wrap (e.g. 89 -> 0), keep rolling window intact!
+            const isCycleWrap =
+              last.run_id === frame.run_id &&
+              frame.run_id === 'STANDARD_DEMO_CYCLE' &&
+              last.step >= (frame.total_steps || 90) - 5 &&
+              frame.step <= 3;
+
+            if (last.run_id !== frame.run_id || (frame.step < last.step && !isCycleWrap)) {
               return [frame];
             }
 
             // 2. If paused at the same step, update last frame in place without adding duplicate points
-            if (last.step === frame.step) {
+            if (last.step === frame.step && !isCycleWrap) {
               const updated = [...prev];
               updated[updated.length - 1] = frame;
               return updated;
             }
 
-            // 3. Advancing step: append new frame and keep trailing window of max 120 points
+            // 3. Advancing step (or cycle wrap): append new frame and keep trailing window of max 120 points
             const next = [...prev, frame];
             if (next.length > 120) next.shift();
             return next;

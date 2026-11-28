@@ -49,6 +49,8 @@ def test_analyze_csv_batch_endpoint():
     assert 0.0 <= data["peak_risk"] <= 1.0
     assert 0.0 <= data["mean_risk"] <= 1.0
     assert data["overall_regime"] in ["NORMAL", "WARNING", "CRITICAL"]
+    if data["overall_regime"] != "NORMAL":
+        assert data["top_diagnosed_fault_id"] != 0
     assert len(data["time_series"]) > 0
     assert "sample" in data["time_series"][0]
     assert "risk_score" in data["time_series"][0]

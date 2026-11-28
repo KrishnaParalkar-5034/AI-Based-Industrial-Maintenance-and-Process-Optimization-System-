@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle,
@@ -42,10 +42,14 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [internalSensor, setInternalSensor] = useState<string>('Reactor Temperature');
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const selectedSensor = propSelectedSensor ?? internalSensor;
-  const setSelectedSensor = (s: string) => {
+  const setSelectedSensor = (s: string, scrollTop: boolean = false) => {
     setInternalSensor(s);
     propOnSelectSensor?.(s);
+    if (scrollTop) {
+      chartContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   };
 
   const readings = currentFrame?.readings ?? {};
@@ -81,16 +85,17 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
 
     Object.entries(channelFlags).forEach(([sensor, flags]) => {
       if (flags.includes('FROZEN')) frozen.push(sensor);
-      if (flags.includes('DROPOUT_NAN')) dropouts.push(sensor);
-      if (flags.includes('OUTLIER_SPIKE')) spikes.push(sensor);
+      if (flags.some((f) => f === 'NAN_DROPOUT' || f === 'DROPOUT_NAN')) dropouts.push(sensor);
+      if (flags.some((f) => f.startsWith('SPIKE') || f === 'OUTLIER_SPIKE')) spikes.push(sensor);
     });
 
     return { frozen, dropouts, spikes, total: Object.keys(channelFlags).length };
   }, [channelFlags]);
 
-  // Prepare chart series for selected sensor across history
+  // Prepare chart series for selected sensor across history with unique monotonic key across cycle wraps
   const sensorChartData = useMemo(() => {
-    return history.map((f) => ({
+    return history.map((f, idx) => ({
+      uid: `${idx}:${f.step}`,
       step: f.step,
       value: f.readings?.[selectedSensor] ?? 0,
       sigma: f.deviations_sigma?.[selectedSensor] ?? 0,
@@ -111,31 +116,36 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
   const std = baseline?.std ?? (Math.abs(mean * 0.03) || 1.0);
   const envMin = mean - 2.0 * std;
   const envMax = mean + 2.0 * std;
+  const valDecimals = std < 0.05 ? 3 : std < 0.5 ? 2 : 1;
 
-  // Auto-pad YAxis domain so ±2.0σ envelope is always completely visible inside [mean - 2.5*std, mean + 2.5*std] alongside data
+  // Auto-scale YAxis domain proportionally to signal magnitude so small channels (e.g. xmeas_37) remain readable
   const yDomain = useMemo(() => {
     const vals = sensorChartData.map((d) => d.value).filter((v) => !isNaN(v));
     const dataMin = vals.length > 0 ? Math.min(...vals) : mean;
     const dataMax = vals.length > 0 ? Math.max(...vals) : mean;
     const padMin = Math.min(dataMin, mean - 2.5 * std);
     const padMax = Math.max(dataMax, mean + 2.5 * std);
-    const span = Math.max(1.0, padMax - padMin);
-    return [Math.floor(padMin - span * 0.05), Math.ceil(padMax + span * 0.05)];
+    const span = Math.max(padMax - padMin, Math.max(std * 4.0, 0.01));
+    const lo = padMin - span * 0.12;
+    const hi = padMax + span * 0.12;
+    const dec = span < 0.2 ? 3 : span < 2.0 ? 2 : span < 20.0 ? 1 : 0;
+    const pow = Math.pow(10, dec);
+    return [Math.floor(lo * pow) / pow, Math.ceil(hi * pow) / pow];
   }, [sensorChartData, mean, std]);
 
   return (
     <div className="space-y-4">
       {/* Top Banner: Signal Quality Monitor & Badges */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {/* Composite Sensor Health */}
-        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-4 shadow-lg">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Signal Quality Score</span>
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-3 sm:p-4 shadow-lg">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400">
+            <span className="truncate">Signal Quality Score</span>
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
             <span
-              className={`font-mono text-3xl font-extrabold ${
+              className={`font-mono text-2xl sm:text-3xl font-extrabold ${
                 sensorHealth >= 95
                   ? 'text-emerald-400'
                   : sensorHealth >= 80
@@ -145,74 +155,74 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
             >
               {sensorHealth.toFixed(1)}%
             </span>
-            <span className="text-xs text-slate-400">52 channels</span>
+            <span className="text-[11px] sm:text-xs text-slate-400">52 ch</span>
           </div>
         </div>
 
         {/* Frozen Sensors */}
-        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-4 shadow-lg">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Frozen Channels (Zero Var)</span>
-            <Snowflake className="h-4 w-4 text-cyan-400" />
+        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-3 sm:p-4 shadow-lg">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400">
+            <span className="truncate">Frozen Channels</span>
+            <Snowflake className="h-4 w-4 shrink-0 text-cyan-400" />
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
             <span
-              className={`font-mono text-3xl font-extrabold ${
+              className={`font-mono text-2xl sm:text-3xl font-extrabold ${
                 flaggedChannels.frozen.length > 0 ? 'text-cyan-400' : 'text-slate-200'
               }`}
             >
               {flaggedChannels.frozen.length}
             </span>
-            <span className="text-xs text-slate-500">N=10 flatline check</span>
+            <span className="text-[11px] sm:text-xs text-slate-500">N=10 flatline</span>
           </div>
         </div>
 
         {/* Dropout / Missing */}
-        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-4 shadow-lg">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Signal Dropouts / NaNs</span>
-            <AlertCircle className="h-4 w-4 text-rose-400" />
+        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-3 sm:p-4 shadow-lg">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400">
+            <span className="truncate">Dropouts / NaNs</span>
+            <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
             <span
-              className={`font-mono text-3xl font-extrabold ${
+              className={`font-mono text-2xl sm:text-3xl font-extrabold ${
                 flaggedChannels.dropouts.length > 0 ? 'text-rose-400' : 'text-slate-200'
               }`}
             >
               {flaggedChannels.dropouts.length}
             </span>
-            <span className="text-xs text-slate-500">Causal ffill recovery</span>
+            <span className="text-[11px] sm:text-xs text-slate-500">ffill check</span>
           </div>
         </div>
 
         {/* Extreme Spikes */}
-        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-4 shadow-lg">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Outlier Spikes (|z| &gt; 8)</span>
-            <TrendingUp className="h-4 w-4 text-amber-400" />
+        <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-3 sm:p-4 shadow-lg">
+          <div className="flex items-center justify-between text-[11px] sm:text-xs text-slate-400">
+            <span className="truncate">Spikes (|z| &gt; 8)</span>
+            <TrendingUp className="h-4 w-4 shrink-0 text-amber-400" />
           </div>
           <div className="mt-2 flex items-baseline space-x-2">
             <span
-              className={`font-mono text-3xl font-extrabold ${
+              className={`font-mono text-2xl sm:text-3xl font-extrabold ${
                 flaggedChannels.spikes.length > 0 ? 'text-amber-400' : 'text-slate-200'
               }`}
             >
               {flaggedChannels.spikes.length}
             </span>
-            <span className="text-xs text-slate-500">Electrical noise flag</span>
+            <span className="text-[11px] sm:text-xs text-slate-500">noise flag</span>
           </div>
         </div>
       </div>
 
       {/* Main Inspection Chart: Single Selected Sensor with ±2σ Normal Envelope */}
-      <div className="rounded-xl border border-slate-800 bg-[#0c1427] p-4 shadow-xl">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center space-x-2">
+      <div ref={chartContainerRef} className="rounded-xl border border-slate-800 bg-[#0c1427] p-3 sm:p-4 shadow-xl">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <span className="rounded bg-blue-950 px-2 py-0.5 font-mono text-xs font-bold text-blue-300">
                 {selDetails.tag}
               </span>
-              <h3 className="text-base font-bold text-slate-100">{selectedSensor}</h3>
+              <h3 className="text-sm sm:text-base font-bold text-slate-100">{selectedSensor}</h3>
               {abnormalFlags.map((fl) => (
                 <span
                   key={fl}
@@ -225,7 +235,7 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
             <p className="text-xs text-slate-400 mt-0.5">
               Current Reading:{' '}
               <span className="font-mono font-bold text-slate-200">
-                {currentVal.toFixed(2)} {selDetails.unit}
+                {currentVal.toFixed(valDecimals)} {selDetails.unit}
               </span>{' '}
               • Deviation:{' '}
               <span
@@ -242,21 +252,28 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
             </p>
           </div>
 
-          <div className="text-xs text-slate-400 font-mono">
-            Shaded Zone: ±2.0σ Nominal Operating Envelope [{envMin.toFixed(1)} — {envMax.toFixed(1)} {selDetails.unit}]
+          <div className="text-xs text-emerald-400/90 font-mono">
+            ±2.0σ Envelope [{envMin.toFixed(valDecimals)} — {envMax.toFixed(valDecimals)} {selDetails.unit}] • Mean {mean.toFixed(valDecimals)}
           </div>
         </div>
 
         {/* Time-Series Chart */}
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={sensorChartData} margin={{ top: 10, right: 20, left: -10, bottom: 0 }}>
+            <LineChart data={sensorChartData} margin={{ top: 14, right: 48, left: 0, bottom: 0 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-              <XAxis dataKey="step" stroke="#64748b" tick={{ fontSize: 10 }} />
+              <XAxis
+                dataKey="uid"
+                stroke="#64748b"
+                tick={{ fontSize: 10 }}
+                tickFormatter={(val: string) => `t=${val.split(':')[1] ?? val}`}
+              />
               <YAxis
                 stroke="#64748b"
                 tick={{ fontSize: 10 }}
                 domain={yDomain}
+                width={52}
+                tickFormatter={(v: number) => v.toFixed(valDecimals)}
               />
               <Tooltip
                 contentStyle={{
@@ -265,6 +282,9 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
                   borderRadius: '8px',
                   fontSize: '11px',
                 }}
+                labelStyle={{ color: '#94a3b8' }}
+                labelFormatter={(val: string) => `Sample t=${val.split(':')[1] ?? val}`}
+                formatter={(val: number) => [`${val.toFixed(valDecimals)} ${selDetails.unit}`.trim(), selectedSensor]}
               />
               {/* Shaded ±2.0σ Normal Operating Envelope */}
               <ReferenceArea
@@ -275,22 +295,15 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
                 stroke="#10b981"
                 strokeOpacity={0.35}
                 strokeDasharray="3 3"
-                label={{
-                  value: '±2.0σ Operating Envelope',
-                  position: 'insideTopLeft',
-                  fill: '#10b981',
-                  fontSize: 10,
-                  fontWeight: 600,
-                }}
               />
               <ReferenceLine
                 y={mean}
                 stroke="#10b981"
                 strokeDasharray="2 2"
-                strokeOpacity={0.5}
+                strokeOpacity={0.55}
                 label={{
-                  value: `Mean (${mean.toFixed(1)})`,
-                  position: 'insideRight',
+                  value: 'Mean',
+                  position: 'right',
                   fill: '#10b981',
                   fontSize: 9,
                 }}
@@ -339,7 +352,7 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
         </div>
 
         {/* Search */}
-        <div className="relative min-w-[200px]">
+        <div className="relative w-full sm:w-auto sm:min-w-[200px]">
           <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
           <input
             type="text"
@@ -351,9 +364,84 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
         </div>
       </div>
 
-      {/* 52-Variable Sensor Grid & Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-[#0c1427] shadow-xl">
-        <table className="w-full text-left text-xs">
+      {/* Mobile Sensor Card List (< md) */}
+      <div className="md:hidden space-y-2">
+        {filteredSensors.map((sensorName) => {
+          const details = SENSOR_DETAILS[sensorName] ?? { tag: 'xmeas', unit: '' };
+          const val = readings[sensorName] ?? 0;
+          const sigma = deviations[sensorName] ?? 0;
+          const flags = channelFlags[sensorName] ?? [];
+          const abnormal = flags.filter((f) => !isHealthyFlag(f));
+          const isSelected = selectedSensor === sensorName;
+
+          return (
+            <div
+              key={sensorName}
+              onClick={() => setSelectedSensor(sensorName)}
+              className={`rounded-xl border p-3 transition ${
+                isSelected
+                  ? 'border-blue-500/50 bg-blue-950/25 shadow'
+                  : 'border-slate-800 bg-[#0c1427]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="shrink-0 rounded bg-blue-950 px-1.5 py-0.5 font-mono text-[11px] font-bold text-blue-400">
+                    {details.tag}
+                  </span>
+                  <span className="truncate text-xs font-semibold text-slate-200">
+                    {sensorName}
+                  </span>
+                </div>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                    Math.abs(sigma) >= 3.0
+                      ? 'bg-rose-950 text-rose-300'
+                      : Math.abs(sigma) >= 2.0
+                      ? 'bg-amber-950 text-amber-300'
+                      : 'bg-emerald-950 text-emerald-300'
+                  }`}
+                >
+                  {sigma > 0 ? `+${sigma.toFixed(2)}` : sigma.toFixed(2)}σ
+                </span>
+              </div>
+
+              <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                <div className="font-mono text-slate-100 font-bold">
+                  {val.toFixed(2)} <span className="font-sans font-normal text-slate-400">{details.unit}</span>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {abnormal.length > 0 ? (
+                    <span className="rounded bg-rose-600/20 px-1.5 py-0.5 text-[9px] font-semibold text-rose-300 border border-rose-500/30">
+                      {abnormal.join(', ')}
+                    </span>
+                  ) : (
+                    <span className="flex items-center text-[11px] text-emerald-400 gap-1">
+                      <CheckCircle className="h-3 w-3" />
+                      <span>Pass</span>
+                    </span>
+                  )}
+
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedSensor(sensorName, true);
+                    }}
+                    className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:text-white"
+                  >
+                    Plot
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop 52-Variable Sensor Grid & Table (>= md) */}
+      <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-800 bg-[#0c1427] shadow-xl">
+        <table className="w-full min-w-[680px] text-left text-xs">
           <thead className="border-b border-slate-800 bg-slate-900/80 text-[11px] uppercase tracking-wider text-slate-400">
             <tr>
               <th className="py-2.5 px-3">Tag</th>
@@ -432,7 +520,7 @@ export const TelemetryExplorerView: React.FC<TelemetryExplorerViewProps> = React
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedSensor(sensorName);
+                        setSelectedSensor(sensorName, true);
                       }}
                       className="rounded border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] text-slate-300 hover:text-white"
                     >

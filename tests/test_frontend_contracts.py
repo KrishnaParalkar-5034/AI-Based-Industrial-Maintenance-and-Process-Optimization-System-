@@ -114,4 +114,16 @@ def test_frontend_contract_websocket_frame():
         assert "lstm_fcn" in frame["pillar_scores"]
         assert "anomaly" in frame["pillar_scores"]
         assert "ttc_active" in frame["ttc"]
+        assert "slope_per_min" in frame["ttc"]
+        assert "r2" in frame["ttc"]
+        assert "top_drivers" in frame
+        assert len(frame["top_drivers"]) > 0
         assert "action_steps" in frame["prescriptive_actions"]
+
+
+def test_sample_csv_contains_fault_progression():
+    res = client.get("/api/v1/analyze/sample-csv")
+    assert res.status_code == 200
+    assert "text/csv" in res.headers["content-type"]
+    lines = res.text.strip().splitlines()
+    assert len(lines) == 61  # 1 header + 60 telemetry steps

@@ -74,7 +74,7 @@ export const PID_UNITS: Record<string, PidUnitInfo> = {
       'Product F Composition', 'Product G Composition', 'Product H Composition'
     ],
     valves: [
-      'Stripper Product Flow Valve', 'Stripper Steam Flow Valve'
+      'Stripper Liquid Product Valve', 'Stripper Steam Valve'
     ],
   },
 };
@@ -102,6 +102,25 @@ export const SENSOR_DETAILS: Record<string, { tag: string; unit: string; min: nu
   'Compressor Work': { tag: 'xmeas_20', unit: 'kW', min: 280, max: 400 },
   'Reactor Cooling Water Outlet Temp': { tag: 'xmeas_21', unit: '°C', min: 70, max: 110 },
   'Condenser Cooling Water Outlet Temp': { tag: 'xmeas_22', unit: '°C', min: 60, max: 90 },
+  'Feed A Composition': { tag: 'xmeas_23', unit: 'mol %', min: 20, max: 40 },
+  'Feed B Composition': { tag: 'xmeas_24', unit: 'mol %', min: 5, max: 12 },
+  'Feed C Composition': { tag: 'xmeas_25', unit: 'mol %', min: 20, max: 38 },
+  'Feed D Composition': { tag: 'xmeas_26', unit: 'mol %', min: 5, max: 9 },
+  'Feed E Composition': { tag: 'xmeas_27', unit: 'mol %', min: 12, max: 25 },
+  'Feed F Composition': { tag: 'xmeas_28', unit: 'mol %', min: 0.5, max: 2.5 },
+  'Purge A Composition': { tag: 'xmeas_29', unit: 'mol %', min: 18, max: 42 },
+  'Purge B Composition': { tag: 'xmeas_30', unit: 'mol %', min: 10, max: 18 },
+  'Purge C Composition': { tag: 'xmeas_31', unit: 'mol %', min: 15, max: 40 },
+  'Purge D Composition': { tag: 'xmeas_32', unit: 'mol %', min: 0, max: 3 },
+  'Purge E Composition': { tag: 'xmeas_33', unit: 'mol %', min: 10, max: 28 },
+  'Purge F Composition': { tag: 'xmeas_34', unit: 'mol %', min: 1, max: 3 },
+  'Purge G Composition': { tag: 'xmeas_35', unit: 'mol %', min: 3, max: 7 },
+  'Purge H Composition': { tag: 'xmeas_36', unit: 'mol %', min: 1, max: 4 },
+  'Product D Composition': { tag: 'xmeas_37', unit: 'mol %', min: 0, max: 0.2 },
+  'Product E Composition': { tag: 'xmeas_38', unit: 'mol %', min: 0.2, max: 2 },
+  'Product F Composition': { tag: 'xmeas_39', unit: 'mol %', min: 0, max: 0.5 },
+  'Product G Composition': { tag: 'xmeas_40', unit: 'mol %', min: 48, max: 58 },
+  'Product H Composition': { tag: 'xmeas_41', unit: 'mol %', min: 40, max: 48 },
   'D Feed Valve': { tag: 'xmv_1', unit: '% open', min: 0, max: 100 },
   'E Feed Valve': { tag: 'xmv_2', unit: '% open', min: 0, max: 100 },
   'A Feed Valve': { tag: 'xmv_3', unit: '% open', min: 0, max: 100 },
@@ -109,8 +128,8 @@ export const SENSOR_DETAILS: Record<string, { tag: string; unit: string; min: nu
   'Compressor Recycle Valve': { tag: 'xmv_5', unit: '% open', min: 0, max: 100 },
   'Purge Valve': { tag: 'xmv_6', unit: '% open', min: 0, max: 100 },
   'Separator Liquid Flow Valve': { tag: 'xmv_7', unit: '% open', min: 0, max: 100 },
-  'Stripper Product Flow Valve': { tag: 'xmv_8', unit: '% open', min: 0, max: 100 },
-  'Stripper Steam Flow Valve': { tag: 'xmv_9', unit: '% open', min: 0, max: 100 },
+  'Stripper Liquid Product Valve': { tag: 'xmv_8', unit: '% open', min: 0, max: 100 },
+  'Stripper Steam Valve': { tag: 'xmv_9', unit: '% open', min: 0, max: 100 },
   'Reactor Cooling Water Flow Valve': { tag: 'xmv_10', unit: '% open', min: 0, max: 100 },
   'Condenser Cooling Water Flow Valve': { tag: 'xmv_11', unit: '% open', min: 0, max: 100 },
 };
