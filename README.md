@@ -1,4 +1,4 @@
-# 🏭 Tennessee Eastman Process (TEP) Predictive Maintenance Platform
+# 🏭 Tennessee Eastman Process (TEP) Predictive Maintenance Platform.
 ### Industrial SCADA Advisory Platform for Predictive Maintenance, 21-Class Fault Isolation & Control-Room Operations
 
 [![Status](https://img.shields.io/badge/Status-Active-emerald)](#)
