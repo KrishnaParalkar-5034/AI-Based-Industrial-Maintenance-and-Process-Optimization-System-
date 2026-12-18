@@ -21,9 +21,9 @@
 | **Karthikeyan S** | Platform Architecture, 3-Pillar Ensemble Integration, FastAPI Streaming Backend, React P&ID Digital Twin & Responsive UI | [@Karthikeyan-S7](https://github.com/Karthikeyan-S7) |
 | **Krishna Paralkar** | Core Concept, Initial Prototype, Exploratory Data Analysis & Benchmark Foundations | [@KrishnaParalkar-5034](https://github.com/KrishnaParalkar-5034) |
 | **Lokesh T A** | Process Control Domain Research, 52-Variable P&ID Mapping & Feature Engineering | Contributor |
-| **Tejaswi Kanuri** | Signal Quality Monitoring, Data Validation & Model Benchmarking | Contributor |
+| **Tejaswi Kanuri** | Signal Quality Monitoring, Data Validation & Model Benchmarking | Contributor | [https://github.com/Tejaswikanuri2006]
 | **Namratha** | System Documentation, QA & Testing Review | Contributor |
-
+ 
 ---
 
 ## 🚀 Key Capabilities
